@@ -68,6 +68,18 @@ func _test_layout() -> void:
 	check_eq(EKTableLayout.swap_seats([0, 1, 2, 3], 0, 2), [2, 1, 0, 3], "tap swap")
 	check_eq(EKTableLayout.swap_seats([0, 1], 0, 9), [0, 1], "invalid swap unchanged")
 	check_eq(EKTableLayout.seat_of([2, 0, 1], 1), 2, "seat_of")
+	# v1.3 free-drag: order = clockwise angle around centre.
+	var pos := {0: Vector2(0.5, 0.88), 1: Vector2(0.14, 0.5),
+		2: Vector2(0.5, 0.12), 3: Vector2(0.86, 0.5)}
+	check_eq(EKTableLayout.order_from_positions(pos), [2, 3, 0, 1],
+		"clockwise order from positions")
+	pos[0] = Vector2(0.62, 0.10) # drag bottom player to the top
+	check_eq(EKTableLayout.order_from_positions(pos), [2, 0, 3, 1],
+		"dragged seat changes order")
+	check(absf(EKTableLayout.rotation_for_position(Vector2(0.5, 0.88))) < 1.0,
+		"bottom card upright")
+	check(absf(absf(EKTableLayout.rotation_for_position(Vector2(0.5, 0.12))) - 180.0) < 1.0,
+		"top card rotated 180")
 
 func _test_seat_order_and_next() -> void:
 	var e := EKGameEngine.new()

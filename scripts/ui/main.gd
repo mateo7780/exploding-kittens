@@ -37,7 +37,20 @@ var game_mode := "pass" # "solo" | "pass" | "table"
 var seat_order: Array = [] # table mode: player ids by seat (clockwise)
 var table_public := true # table mode: phone on table vs picked up privately
 var _picked_up_for := -1 # player currently holding the phone (table mode)
-var _seat_selected := -1 # seating screen: first tapped seat
+var _seat_selected := -1 # legacy tap-swap selection (unused, kept for smoke compat)
+var _seat_positions: Dictionary = {} # pid -> Vector2 centre, fraction of screen
+var _seat_drag: Dictionary = {} # active profile-card drag {pid, grab_offset, in_game}
+var _edit_layout := false # table mode: profile cards draggable in-game
+var sound_enabled := false # UI click; OFF by default, settings toggle (v1.3)
+const SETTINGS_PATH := "user://settings.cfg"
+var _settings_overlay: Control
+var _settings_box: VBoxContainer
+var _sound_toggle_btn: Button
+var _seating_arrow: EKTurnArrow
+var _table_arrow: EKTurnArrow
+var _game_arrow: EKTurnArrow
+var _seating_order_label: Label
+var _fan_targets: Dictionary = {} # card_id -> {pos, rot, scale, z}
 var _hand_order: Dictionary = {} # pid -> Array[int] display order (fan)
 var _fan_offset := 0.0 # sideways browse shift, with inertia
 var _fan_velocity := 0.0
@@ -110,6 +123,7 @@ var _pile_widgets: Dictionary = {} # reused draw/discard/info widgets
 
 func _ready() -> void:
 	_setup_fonts_and_theme()
+	sound_enabled = _load_sound_setting()
 	_setup_click_sound()
 	_load_ai_module()
 	_build_ui()
@@ -152,6 +166,10 @@ func _ready() -> void:
 		_pick_up_phone(engine.state.current_player_id())
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-fan="))
+	elif _arg_value(args, "--screenshot-settings=") != "":
+		_open_settings()
+		await get_tree().create_timer(0.4).timeout
+		await _take_screenshot(_arg_value(args, "--screenshot-settings="))
 	elif _arg_value(args, "--screenshot-game=") != "":
 		fast_mode = true
 		start_game([
@@ -217,8 +235,58 @@ func _setup_click_sound() -> void:
 	add_child(_click_player)
 
 
+## Sound setting: absent config = OFF (fresh installs and Hosein's
+## phone both start silent; the «دید دید» click is opt-in only).
+func _load_sound_setting(path := SETTINGS_PATH) -> bool:
+	var cfg := ConfigFile.new()
+	if cfg.load(path) != OK:
+		return false
+	return bool(cfg.get_value("audio", "click_enabled", false))
+
+
+func _save_sound_setting(value: bool, path := SETTINGS_PATH) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(path) # keep any other keys; error is fine (new file)
+	cfg.set_value("audio", "click_enabled", value)
+	cfg.save(path)
+
+
+func set_sound_enabled(value: bool, path := SETTINGS_PATH) -> void:
+	sound_enabled = value
+	_save_sound_setting(value, path)
+	_refresh_sound_toggle()
+	if value:
+		_click() # immediate feedback that it is now on
+
+
+func _refresh_sound_toggle() -> void:
+	if _sound_toggle_btn != null and is_instance_valid(_sound_toggle_btn):
+		_sound_toggle_btn.text = "🔊 صدای کلیک: روشن" if sound_enabled \
+			else "🔇 صدای کلیک: خاموش"
+
+
+func _open_settings() -> void:
+	_click()
+	_clear_box(_settings_box)
+	_settings_box.add_child(_label("⚙️ تنظیمات", 36, true))
+	_sound_toggle_btn = _big_button("", Color(0.25, 0.25, 0.38))
+	_sound_toggle_btn.custom_minimum_size = Vector2(0, 84)
+	_sound_toggle_btn.pressed.connect(func() -> void:
+		set_sound_enabled(not sound_enabled))
+	_settings_box.add_child(_sound_toggle_btn)
+	_refresh_sound_toggle()
+	_settings_box.add_child(_label(
+		"صدای «دید»ی دکمه‌ها پیش‌فرض خاموش است؛\nاینجا می‌توانی روشنش کنی و انتخابت ذخیره می‌شود.", 21))
+	var close := _big_button("✅ بستن", Color(0.16, 0.55, 0.30))
+	close.pressed.connect(func() -> void:
+		_settings_overlay.visible = false
+		_click())
+	_settings_box.add_child(close)
+	_settings_overlay.visible = true
+
+
 func _click() -> void:
-	if _click_player != null and not fast_mode:
+	if sound_enabled and _click_player != null and not fast_mode:
 		_click_player.play()
 
 
@@ -335,7 +403,7 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 
 func _build_ui() -> void:
 	var bg := ColorRect.new()
-	bg.color = Color(0.10, 0.09, 0.16)
+	bg.color = Color(0.08, 0.13, 0.10)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(bg)
 	_build_menu()
@@ -354,13 +422,24 @@ func _build_ui() -> void:
 	_defuse_box = _overlay_box(_defuse_overlay)
 	_result_overlay = _make_overlay()
 	_result_box = _overlay_box(_result_overlay)
+	_settings_overlay = _make_overlay()
+	_settings_box = _overlay_box(_settings_overlay)
+	_game_arrow = EKTurnArrow.new()
+	_game_arrow.z_index = 50 # above panels/piles, below fan cards (100+)
+	_game_arrow.z_as_relative = false
+	add_child(_game_arrow)
+	_game_arrow.visible = false
 	for o in [_cover_overlay, _nope_overlay, _target_overlay, _future_overlay,
-			_defuse_overlay, _result_overlay]:
+			_defuse_overlay, _result_overlay, _settings_overlay]:
 		o.visible = false
 
 
 func _make_overlay() -> Control:
 	var dim := ColorRect.new()
+	# Fan cards use z_index up to 200; overlays must always draw above them,
+	# otherwise a privacy/pass cover leaks the hand it is meant to hide.
+	dim.z_index = 1000
+	dim.z_as_relative = false
 	dim.color = Color(0, 0, 0, 0.78)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dim)
@@ -457,6 +536,11 @@ func _build_menu() -> void:
 		_start_from_menu())
 	box.add_child(start)
 
+	var settings_btn := _big_button("⚙️ تنظیمات", Color(0.25, 0.25, 0.38))
+	settings_btn.custom_minimum_size = Vector2(0, 72)
+	settings_btn.pressed.connect(_open_settings)
+	box.add_child(settings_btn)
+
 	var how := PanelContainer.new()
 	how.add_theme_stylebox_override("panel", _panel_style(Color(0.15, 0.14, 0.22)))
 	var how_label := _label(HOW_TO_PLAY, 21, false, HORIZONTAL_ALIGNMENT_RIGHT)
@@ -478,8 +562,9 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🧯 خنثی: فقط هنگام کشیدن گربهٔ انفجاری؛ گربه را مخفیانه هر جای دسته برمی‌گردانی.
 
 در حالت چندنفره روی یک گوشی، بین نوبت‌ها صفحهٔ پوشاننده می‌آید تا دست هرکس مخفی بماند؛ گوشی را به بازیکن بعدی بده و او دکمه را می‌زند.
-🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول جای صندلی‌ها را بچینید. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد و بعد برمی‌گرداند وسط میز.
-🃏 دست بادبزنی: کارت را لمس کن تا بالا بیاید، بکش بالا تا بازی شود، بکش کنار تا مرتب/مرور شود."""
+🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد و بعد برمی‌گرداند وسط میز.
+🃏 دست بادبزنی: کارت را لمس کن تا بالا بیاید، بکش بالا تا بازی شود، بکش کنار تا جابه‌جا شود و بقیهٔ کارت‌ها برایش جا باز کنند.
+🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
 
 func _rebuild_slots() -> void:
@@ -581,14 +666,18 @@ func _build_game() -> void:
 
 	var top := HBoxContainer.new()
 	var menu_btn := _big_button("🏠 منو", Color(0.25, 0.25, 0.38))
-	menu_btn.custom_minimum_size = Vector2(150, 58)
+	menu_btn.custom_minimum_size = Vector2(140, 56)
 	menu_btn.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
 	top.add_child(menu_btn)
-	var title := _label("🐱 Exploding Cats", 30, true)
+	var title := _label("🐱 Exploding Cats", 28, true)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
+	var gear := _big_button("⚙️", Color(0.25, 0.25, 0.38))
+	gear.custom_minimum_size = Vector2(72, 56)
+	gear.pressed.connect(_open_settings)
+	top.add_child(gear)
 	box.add_child(top)
 
 	_players_row = HBoxContainer.new()
@@ -596,9 +685,8 @@ func _build_game() -> void:
 	_players_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(_players_row)
 
-	_status_label = _label("", 26, true)
+	_status_label = _label("", 23, true)
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.custom_minimum_size = Vector2(0, 64)
 	box.add_child(_status_label)
 
 	_piles_row = HBoxContainer.new()
@@ -606,28 +694,24 @@ func _build_game() -> void:
 	_piles_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(_piles_row)
 
-	var log_panel := PanelContainer.new()
-	log_panel.add_theme_stylebox_override("panel",
-		_panel_style(Color(0.13, 0.12, 0.20)))
-	log_panel.custom_minimum_size = Vector2(0, 168)
-	_log_scroll = ScrollContainer.new()
-	_log_label = _label("", 20, false, HORIZONTAL_ALIGNMENT_RIGHT)
+	# One-line last-event strip (was a big log box eating the table).
+	_log_label = _label("", 19, false, HORIZONTAL_ALIGNMENT_CENTER)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_log_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_log_scroll.add_child(_log_label)
-	log_panel.add_child(_log_scroll)
-	box.add_child(log_panel)
+	_log_label.custom_minimum_size = Vector2(0, 30)
+	box.add_child(_log_label)
 
-	_hand_title = _label("", 24, true)
+	_hand_title = _label("", 22, true)
 	box.add_child(_hand_title)
 	_hand_box = Control.new()
-	_hand_box.custom_minimum_size = Vector2(0, 252)
+	_hand_box.custom_minimum_size = Vector2(0, 300)
+	_hand_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_hand_box.clip_contents = false
+	_hand_box.resized.connect(_layout_fan)
 	box.add_child(_hand_box)
 
 	_desc_label = _label("", 20, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_desc_label.custom_minimum_size = Vector2(0, 58)
+	_desc_label.custom_minimum_size = Vector2(0, 46)
 	box.add_child(_desc_label)
 
 	var actions := HBoxContainer.new()
@@ -674,15 +758,25 @@ func _build_table_panel() -> void:
 	_table_panel.visible = false
 
 
-## Pre-game seating: profile cards at the seats; tap one, then another,
-## to swap. Names are rotated toward each seat. Confirm starts the game.
+## Pre-game seating (v1.3): profile cards are freely draggable to any
+## spot around the table; turn order follows the clockwise angle of the
+## cards around the table centre, with a live arrow preview while
+## dragging. Confirm starts the game in that order.
+func _default_seat_positions(count: int) -> Dictionary:
+	var out := {}
+	var seats := EKTableLayout.seats(count)
+	for i in seats.size():
+		out[i] = seats[i]["anchor"]
+	return out
+
+
 func _show_seating(cfgs: Array) -> void:
 	configs = cfgs.duplicate(true)
 	game_mode = "table"
-	seat_order = []
-	for i in configs.size():
-		seat_order.append(i)
+	_seat_positions = _default_seat_positions(configs.size())
+	seat_order = EKTableLayout.order_from_positions(_seat_positions)
 	_seat_selected = -1
+	_edit_layout = false
 	_menu_panel.visible = false
 	_game_panel.visible = false
 	_table_panel.visible = false
@@ -690,32 +784,49 @@ func _show_seating(cfgs: Array) -> void:
 	_rebuild_seating()
 
 
+## Move a seat card to a normalized centre position; recomputes the
+## clockwise turn order live. Used by dragging and by the smoke test.
+func _move_seat_to(pid: int, pos: Vector2) -> void:
+	_seat_positions[pid] = Vector2(clampf(pos.x, 0.10, 0.90),
+		clampf(pos.y, 0.07, 0.93))
+	seat_order = EKTableLayout.order_from_positions(_seat_positions)
+
+
 func _rebuild_seating() -> void:
 	for child in _seating_panel.get_children():
 		_seating_panel.remove_child(child)
 		child.queue_free()
 	var bg := ColorRect.new()
-	bg.color = Color(0.10, 0.13, 0.10)
+	bg.color = Color(0.09, 0.14, 0.10)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_seating_panel.add_child(bg)
-	var title := _label("🪑 چیدمان دور میز", 36, true)
+	_seating_arrow = EKTurnArrow.new()
+	_seating_panel.add_child(_seating_arrow)
+	var title := _label("🪑 چیدمان دور میز", 34, true)
 	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	title.offset_left = -300
 	title.offset_right = 300
-	title.offset_top = 300
+	title.offset_top = 268
 	_seating_panel.add_child(title)
-	var hint := _label("کارت هر بازیکن را روی صندلی خودش بگذار:\nدو کارت را پشت سر هم لمس کن تا جابه‌جا شوند.", 22)
+	var hint := _label("کارت هر بازیکن را بکش و هرجای میز که نشسته بگذار؛\nفلش، ترتیب نوبت را نشان می‌دهد.", 22)
 	hint.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint.offset_left = -320
-	hint.offset_right = 320
-	hint.offset_top = 356
+	hint.offset_left = -330
+	hint.offset_right = 330
+	hint.offset_top = 318
 	_seating_panel.add_child(hint)
+	_seating_order_label = _label("", 21, true)
+	_seating_order_label.set_anchors_preset(Control.PRESET_CENTER)
+	_seating_order_label.offset_left = -330
+	_seating_order_label.offset_right = 330
+	_seating_order_label.offset_top = -64
+	_seating_order_label.offset_bottom = -20
+	_seating_panel.add_child(_seating_order_label)
 	var confirm := _big_button("✅ همین‌طور شروع کن", Color(0.16, 0.55, 0.30))
 	confirm.set_anchors_preset(Control.PRESET_CENTER)
 	confirm.offset_left = -190
 	confirm.offset_right = 190
-	confirm.offset_top = 60
-	confirm.offset_bottom = 148
+	confirm.offset_top = 44
+	confirm.offset_bottom = 132
 	confirm.pressed.connect(func() -> void:
 		_click()
 		_seating_panel.visible = false
@@ -725,30 +836,95 @@ func _rebuild_seating() -> void:
 	back.set_anchors_preset(Control.PRESET_CENTER)
 	back.offset_left = -120
 	back.offset_right = 120
-	back.offset_top = 162
-	back.offset_bottom = 226
+	back.offset_top = 146
+	back.offset_bottom = 210
 	back.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
 	_seating_panel.add_child(back)
-	var seats := EKTableLayout.seats(configs.size())
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
 		view_size = Vector2(720, 1280)
-	for seat_idx in seats.size():
-		var pid := int(seat_order[seat_idx])
-		var card := _make_profile_card(pid, seat_idx, false)
-		_place_at_seat(card, seats[seat_idx], view_size, Vector2(250, 150))
-		if seat_idx == _seat_selected:
-			var panel: PanelContainer = card.get_meta("panel")
-			var sb := _panel_style(EKTableLayout.color_for(pid).lightened(0.35))
-			sb.set_border_width_all(6)
-			sb.border_color = Color(1.0, 0.85, 0.25)
-			panel.add_theme_stylebox_override("panel", sb)
+	for pid in configs.size():
+		var card := _make_profile_card(pid, EKTableLayout.seat_of(seat_order, pid), false)
+		_place_seat_card(card, pid, view_size, Vector2(250, 150))
+		card.gui_input.connect(_on_seat_card_input.bind(pid, card, false))
 		_seating_panel.add_child(card)
+	_update_seating_preview()
+
+
+## Live preview while dragging seats: arrow from the first player in
+## the current clockwise order to the next, plus the order as names.
+func _update_seating_preview() -> void:
+	if _seating_arrow == null or not is_instance_valid(_seating_arrow):
+		return
+	var view_size := get_viewport_rect().size
+	if view_size.x < 100.0:
+		view_size = Vector2(720, 1280)
+	var centre := view_size * 0.5
+	if seat_order.size() >= 2:
+		var a: Vector2 = _seat_positions[int(seat_order[0])]
+		var b: Vector2 = _seat_positions[int(seat_order[1])]
+		var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
+		var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
+		var radius := clampf(minf(pa.distance_to(centre),
+			pb.distance_to(centre)) * 0.78, 90.0, 330.0)
+		_seating_arrow.set_arc(centre, radius,
+			atan2(pa.y - centre.y, pa.x - centre.x),
+			atan2(pb.y - centre.y, pb.x - centre.x), 1)
+		_seating_arrow.visible = true
+	if _seating_order_label != null and is_instance_valid(_seating_order_label):
+		var names: Array[String] = []
+		for pid in seat_order:
+			names.append(String(configs[int(pid)].get("name", "بازیکن")))
+		_seating_order_label.text = "ترتیب نوبت: " + " ← ".join(names)
+
+
+## Dragging a profile card (seating screen, or table edit-layout mode).
+## The card follows the finger; order/arrow update live; on release it
+## settles with a soft scale tween. In-game edit only moves the visual
+## card — the engine's play order was fixed at game start.
+func _on_seat_card_input(event: InputEvent, pid: int, card: Control,
+		in_game: bool) -> void:
+	if in_game and not _edit_layout:
+		return
+	var view_size := get_viewport_rect().size
+	if view_size.x < 100.0:
+		view_size = Vector2(720, 1280)
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			_seat_drag = {"pid": pid, "in_game": in_game,
+				"grab": mb.global_position - (card.position + card.size * 0.5)}
+			card.z_index = 300
+			card.scale = Vector2(1.07, 1.07)
+		elif not _seat_drag.is_empty() and int(_seat_drag["pid"]) == pid:
+			_seat_drag = {}
+			card.z_index = 0
+			var tween := create_tween()
+			tween.tween_property(card, "scale", Vector2.ONE, 0.18) \
+				.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			_click()
+			if not in_game:
+				_rebuild_seating() # refresh order badges/rotation
+	elif event is InputEventMouseMotion and not _seat_drag.is_empty() \
+			and int(_seat_drag["pid"]) == pid:
+		var mm := event as InputEventMouseMotion
+		var centre_px: Vector2 = mm.global_position - _seat_drag["grab"]
+		var pos := Vector2(centre_px.x / view_size.x,
+			centre_px.y / view_size.y)
+		_move_seat_to(pid, pos)
+		_place_seat_card(card, pid, view_size, card.size)
+		if in_game:
+			_update_table_arrow()
+		else:
+			_update_seating_preview()
 
 
 func _on_seat_tapped(seat_idx: int) -> void:
+	# Legacy tap-to-swap kept for compatibility; seating is drag-based.
 	_click()
 	if _seat_selected < 0:
 		_seat_selected = seat_idx
@@ -762,25 +938,31 @@ func _on_seat_tapped(seat_idx: int) -> void:
 
 
 ## Profile card: colour/avatar identity, name, and (in game) hand count,
-## owed turns, current/next badges and the player's own Nope button.
+## owed turns and the player's own Nope button. Current player is shown
+## by highlight + the turn arrow, never by repeated text.
 ## Returns a Control of the given size, centred on its position, rotated
 ## toward the seat. Meta: "panel", "info" (Label), "nope" (Button).
 func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	var root := Control.new()
 	root.custom_minimum_size = Vector2(250, 150)
 	root.size = Vector2(250, 150)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	var panel := PanelContainer.new()
 	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_theme_stylebox_override("panel",
 		_panel_style(EKTableLayout.color_for(pid).darkened(0.45)))
 	root.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
 	var name_label := _label("%s %s" % [EKTableLayout.avatar_for(pid),
 		String(configs[pid].get("name", "بازیکن"))], 27, true)
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
 	var info := _label("", 20)
+	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(info)
 	if in_game:
 		var nope := _big_button("🚫 نه! — %s" % String(configs[pid].get("name", "")),
@@ -788,20 +970,28 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 		nope.custom_minimum_size = Vector2(0, 56)
 		nope.add_theme_font_size_override("font_size", 23)
 		# Always looks active, whoever holds a Nope: the check is secret.
+		# In edit-layout mode it must not swallow the drag.
+		nope.mouse_filter = Control.MOUSE_FILTER_IGNORE if _edit_layout \
+			else Control.MOUSE_FILTER_STOP
 		nope.pressed.connect(func() -> void: press_nope_button(pid))
 		box.add_child(nope)
 		root.set_meta("nope", nope)
 	else:
-		var tap := Button.new()
-		tap.text = "صندلی %s — لمس کن" % fa_num(seat_idx + 1)
-		tap.custom_minimum_size = Vector2(0, 52)
-		tap.add_theme_font_size_override("font_size", 21)
-		tap.pressed.connect(func() -> void: _on_seat_tapped(seat_idx))
-		box.add_child(tap)
+		info.text = "✋ بکش و جابه‌جا کن"
 	root.set_meta("panel", panel)
 	root.set_meta("info", info)
 	root.set_meta("name_label", name_label)
 	return root
+
+
+func _place_seat_card(card: Control, pid: int,
+		view_size: Vector2, card_size: Vector2) -> void:
+	card.size = card_size
+	card.pivot_offset = card_size * 0.5
+	var pos: Vector2 = _seat_positions.get(pid, Vector2(0.5, 0.5))
+	card.position = Vector2(pos.x * view_size.x, pos.y * view_size.y) \
+		- card_size * 0.5
+	card.rotation_degrees = EKTableLayout.rotation_for_position(pos)
 
 
 func _place_at_seat(card: Control, seat: Dictionary,
@@ -827,6 +1017,8 @@ func _rebuild_table() -> void:
 	bg.color = Color(0.09, 0.14, 0.10)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_table_panel.add_child(bg)
+	_table_arrow = EKTurnArrow.new()
+	_table_panel.add_child(_table_arrow)
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
 		view_size = Vector2(720, 1280)
@@ -851,19 +1043,50 @@ func _rebuild_table() -> void:
 	centre.add_child(_table_bar)
 	var menu_btn := _big_button("🏠", Color(0.25, 0.25, 0.38))
 	menu_btn.set_anchors_preset(Control.PRESET_CENTER)
-	menu_btn.offset_left = -40
-	menu_btn.offset_right = 40
+	menu_btn.offset_left = -132
+	menu_btn.offset_right = -52
 	menu_btn.offset_top = 222
 	menu_btn.offset_bottom = 282
 	menu_btn.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
 	_table_panel.add_child(menu_btn)
-	var seats := EKTableLayout.seats(configs.size())
-	for seat_idx in seats.size():
-		var pid := int(seat_order[seat_idx])
-		var card := _make_profile_card(pid, seat_idx, true)
-		_place_at_seat(card, seats[seat_idx], view_size, Vector2(252, 176))
+	var edit_btn := _big_button("✏️ چیدمان" if not _edit_layout else "✅ تمام",
+		Color(0.45, 0.35, 0.10) if _edit_layout else Color(0.25, 0.25, 0.38))
+	edit_btn.set_anchors_preset(Control.PRESET_CENTER)
+	edit_btn.offset_left = -44
+	edit_btn.offset_right = 96
+	edit_btn.offset_top = 222
+	edit_btn.offset_bottom = 282
+	edit_btn.add_theme_font_size_override("font_size", 22)
+	edit_btn.pressed.connect(func() -> void:
+		_click()
+		_edit_layout = not _edit_layout
+		_rebuild_table())
+	_table_panel.add_child(edit_btn)
+	var gear := _big_button("⚙️", Color(0.25, 0.25, 0.38))
+	gear.set_anchors_preset(Control.PRESET_CENTER)
+	gear.offset_left = 104
+	gear.offset_right = 164
+	gear.offset_top = 222
+	gear.offset_bottom = 282
+	gear.pressed.connect(_open_settings)
+	_table_panel.add_child(gear)
+	if _edit_layout:
+		var edit_hint := _label("کارت‌ها را بکش و جابه‌جا کن ✋", 22, true)
+		edit_hint.set_anchors_preset(Control.PRESET_CENTER)
+		edit_hint.offset_left = -260
+		edit_hint.offset_right = 260
+		edit_hint.offset_top = 286
+		edit_hint.offset_bottom = 326
+		_table_panel.add_child(edit_hint)
+	if _seat_positions.size() != configs.size():
+		_seat_positions = _default_seat_positions(configs.size())
+	for pid in configs.size():
+		var card := _make_profile_card(pid,
+			EKTableLayout.seat_of(seat_order, pid), true)
+		_place_seat_card(card, pid, view_size, Vector2(252, 176))
+		card.gui_input.connect(_on_seat_card_input.bind(pid, card, true))
 		_table_panel.add_child(card)
 		_profile_widgets[pid] = {"root": card,
 			"panel": card.get_meta("panel"), "info": card.get_meta("info"),
@@ -885,12 +1108,9 @@ func _refresh_table() -> void:
 		lines.append("🃏 %s کارت" % fa_num(player.hand_size()))
 		if not player.is_alive:
 			lines.append("💀 حذف شده")
-		elif pid == current and st.phase == EKGameState.PHASE_PLAY:
-			lines.append("▶ نوبت اوست")
-			if engine.owed_turns() > 1:
-				lines.append("بدهکار %s نوبت" % fa_num(engine.owed_turns()))
-		elif pid == nxt:
-			lines.append("⏭ نفر بعدی")
+		elif pid == current and st.phase == EKGameState.PHASE_PLAY \
+				and engine.owed_turns() > 1:
+			lines.append("⚔️×%s" % fa_num(engine.owed_turns()))
 		(w["info"] as Label).text = " · ".join(lines)
 		var color := EKTableLayout.color_for(pid).darkened(0.45)
 		if not player.is_alive:
@@ -918,9 +1138,7 @@ func _refresh_table() -> void:
 	for child in _table_card_holder.get_children():
 		_table_card_holder.remove_child(child)
 		child.queue_free()
-	var arrow := "↻" if st.direction > 0 else "↺"
-	var direction_line := "%s جهت بازی — نفر بعدی: %s" % [arrow,
-		player_label(nxt) if nxt >= 0 else "—"]
+	_update_table_arrow()
 	if st.phase == EKGameState.PHASE_GAME_OVER:
 		_table_center_label.text = "🏆 %s برنده شد!" % player_label(st.winner_id)
 		_table_bar.visible = false
@@ -931,9 +1149,9 @@ func _refresh_table() -> void:
 		cv.disabled = true
 		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_table_card_holder.add_child(cv)
-		_table_center_label.text = "%s «%s» بازی کرد%s\n🚫 فرصت واکنش — هرکس «نه!» دارد دکمهٔ خودش را بزند\n%s" % [
+		_table_center_label.text = "%s «%s» بازی کرد%s\n🚫 فرصت واکنش — هرکس «نه!» دارد دکمهٔ خودش را بزند" % [
 			player_label(int(p["played_by"])), EKCardCatalog.fa_name(card),
-			" (فعلاً خنثی شده)" if bool(p["is_noped"]) else "", direction_line]
+			" (فعلاً خنثی شده)" if bool(p["is_noped"]) else ""]
 		_table_bar.visible = true
 		_table_bar.max_value = maxi(1, int(p["expires_at_ms"]) - int(p["started_at_ms"]))
 		_table_bar.value = maxi(0, int(p["expires_at_ms"]) - engine.now_ms)
@@ -951,15 +1169,77 @@ func _refresh_table() -> void:
 			EKGameState.STAGE_DEFUSE:
 				prompt = "💥 %s گوشی را بردارد و گربه را خنثی کند" % player_label(acting)
 			_:
-				prompt = "📱 نوبت %s است — گوشی را بردار" % player_label(acting)
+				# Arrow + highlight show whose turn; button names them.
+				prompt = "📱 گوشی را بردار"
 				if engine.owed_turns() > 1:
-					prompt += " (بدهکار %s نوبت)" % fa_num(engine.owed_turns())
-		_table_center_label.text = prompt + "\n" + direction_line
+					prompt += " (⚔️×%s)" % fa_num(engine.owed_turns())
+		_table_center_label.text = prompt
 		if acting >= 0:
 			var pickup := _big_button("📱 من %s هستم" % player_label(acting),
 				EKTableLayout.color_for(acting).darkened(0.15))
 			pickup.pressed.connect(func() -> void: _pick_up_phone(acting))
 			_table_card_holder.add_child(pickup)
+
+
+## Animated chevrons from current to next player around the table
+## centre (table mode). Direction follows the engine direction.
+func _update_table_arrow() -> void:
+	if _table_arrow == null or not is_instance_valid(_table_arrow) \
+			or engine == null:
+		return
+	var view_size := get_viewport_rect().size
+	if view_size.x < 100.0:
+		view_size = Vector2(720, 1280)
+	var centre := view_size * 0.5
+	var current := engine.state.current_player_id()
+	var nxt := engine.state.next_player_id()
+	if current < 0 or nxt < 0 or current == nxt \
+			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
+		_table_arrow.visible = false
+		return
+	var a: Vector2 = _seat_positions.get(current, Vector2(0.5, 0.88))
+	var b: Vector2 = _seat_positions.get(nxt, Vector2(0.5, 0.12))
+	var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
+	var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
+	var radius := clampf(minf(pa.distance_to(centre),
+		pb.distance_to(centre)) * 0.80, 90.0, 340.0)
+	_table_arrow.set_arc(centre, radius,
+		atan2(pa.y - centre.y, pa.x - centre.x),
+		atan2(pb.y - centre.y, pb.x - centre.x), engine.state.direction)
+	_table_arrow.visible = _table_panel.visible
+
+
+## Same chevrons on the solo/pass screen: arc over the player panels
+## from the current player's panel to the next player's panel.
+func _update_game_arrow() -> void:
+	if _game_arrow == null or engine == null or _player_widgets.is_empty() \
+			or game_mode == "table" or not _game_panel.visible:
+		if _game_arrow != null:
+			_game_arrow.visible = false
+		return
+	var current := engine.state.current_player_id()
+	var nxt := engine.state.next_player_id()
+	if current < 0 or nxt < 0 or current == nxt \
+			or current >= _player_widgets.size() \
+			or nxt >= _player_widgets.size() \
+			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
+		_game_arrow.visible = false
+		return
+	var pa: Vector2 = (_player_widgets[current]["panel"] as Control) \
+		.get_global_rect().get_center()
+	var pb: Vector2 = (_player_widgets[nxt]["panel"] as Control) \
+		.get_global_rect().get_center()
+	if pa == Vector2.ZERO or pb == Vector2.ZERO:
+		_game_arrow.visible = false
+		return
+	var centre := Vector2((pa.x + pb.x) * 0.5, maxf(pa.y, pb.y) + 230.0)
+	var radius := pa.distance_to(centre)
+	# Shortest way over the top of the arc between the two panels.
+	var dir := 1 if pb.x >= pa.x else -1
+	_game_arrow.set_arc(centre, radius,
+		atan2(pa.y - centre.y, pa.x - centre.x),
+		atan2(pb.y - centre.y, pb.x - centre.x), dir)
+	_game_arrow.visible = true
 
 
 ## Private pickup: only the acting player sees their hand / private stage.
@@ -1029,8 +1309,10 @@ func _show_menu() -> void:
 	if _table_panel != null:
 		_table_panel.visible = false
 	_give_banner.visible = false
+	if _game_arrow != null:
+		_game_arrow.visible = false
 	for o in [_cover_overlay, _nope_overlay, _target_overlay, _future_overlay,
-			_defuse_overlay, _result_overlay]:
+			_defuse_overlay, _result_overlay, _settings_overlay]:
 		if o != null:
 			o.visible = false
 
@@ -1046,6 +1328,9 @@ func start_game(p_configs: Array, seed_value := 0,
 		seat_order = []
 		for i in configs.size():
 			seat_order.append(i)
+	if game_mode == "table" and _seat_positions.size() != configs.size():
+		_seat_positions = _default_seat_positions(configs.size())
+	_edit_layout = false
 	table_public = game_mode == "table"
 	_picked_up_for = -1
 	_hand_order.clear()
@@ -1082,9 +1367,10 @@ func start_game(p_configs: Array, seed_value := 0,
 
 
 func _process(delta: float) -> void:
+	_animate_fan(delta)
 	# Fan browse inertia.
 	if absf(_fan_velocity) > 1.0 and _drag.is_empty():
-		_fan_offset = clampf(_fan_offset + _fan_velocity * delta, -260.0, 260.0)
+		_fan_offset = clampf(_fan_offset + _fan_velocity * delta, -120.0, 120.0)
 		_fan_velocity *= pow(0.02, delta) # fast decay
 		_layout_fan()
 	if engine == null or not (_game_panel.visible or _table_panel.visible):
@@ -1395,11 +1681,8 @@ func _refresh() -> void:
 		log_lines[log_lines.size() - 1] if not log_lines.is_empty() else ""]
 	if log_sig != _sig_log:
 		_sig_log = log_sig
-		_log_label.text = "\n".join(log_lines.slice(maxi(0, log_lines.size() - 14)))
-		await get_tree().process_frame
-		if is_instance_valid(_log_scroll):
-			_log_scroll.scroll_vertical = int(
-				_log_scroll.get_v_scroll_bar().max_value)
+		_log_label.text = log_lines[log_lines.size() - 1] \
+			if not log_lines.is_empty() else ""
 
 
 func _refresh_players(view: Dictionary) -> void:
@@ -1435,25 +1718,28 @@ func _refresh_players(view: Dictionary) -> void:
 		var avatar := "🙋" if is_human(pid) else "🤖"
 		if not bool(pv["is_alive"]):
 			avatar = "💀"
+		# No repeated turn text: the animated arrow + highlight say it.
 		var text := "%s %s\n🃏 %s کارت" % [avatar, player_label(pid),
 			fa_num(int(pv["hand_size"]))]
-		if pid == engine.state.next_player_id() and not is_current \
-				and bool(pv["is_alive"]):
-			text += "\n⏭ نفر بعدی"
-		if is_current:
-			text += "\n▶ نوبت اوست"
-			if engine.owed_turns() > 1:
-				text += " (بدهکار %s نوبت)" % fa_num(engine.owed_turns())
+		if is_current and engine.owed_turns() > 1:
+			text += "  ⚔️×%s" % fa_num(engine.owed_turns())
 		if not bool(pv["is_alive"]):
-			text += "\nحذف شده"
+			text += "\n💀 حذف شده"
 		var w: Dictionary = _player_widgets[i]
 		if w["text"] != text:
 			w["text"] = text
 			(w["label"] as Label).text = text
 		if w["color"] != color:
 			w["color"] = color
+			var sb := _panel_style(color)
+			if is_current:
+				sb.set_border_width_all(4)
+				sb.border_color = Color(1.0, 0.85, 0.25)
+				sb.shadow_color = Color(1.0, 0.85, 0.25, 0.5)
+				sb.shadow_size = 10
 			(w["panel"] as PanelContainer).add_theme_stylebox_override(
-				"panel", _panel_style(color))
+				"panel", sb)
+	_update_game_arrow()
 
 
 func _refresh_status(view: Dictionary) -> void:
@@ -1485,25 +1771,23 @@ func _refresh_status(view: Dictionary) -> void:
 			_status_label.text = "💥 %s گربهٔ انفجاری کشید! خنثی می‌کند…" \
 				% player_label(acting)
 		_:
-			var nxt := engine.state.next_player_id()
-			var arrow := "↻" if engine.state.direction > 0 else "↺"
-			var next_line := "\n%s نفر بعدی: %s" % [arrow,
-				player_label(nxt) if nxt >= 0 else "—"]
+			# Whose turn it is: shown by the arrow + highlight, not text.
 			if is_human(acting):
-				_status_label.text = "نوبت %s است%s%s" % [player_label(acting), owed, next_line]
+				_status_label.text = ("⚔️ بدهی نوبت: %s" \
+					% fa_num(engine.owed_turns())) if engine.owed_turns() > 1 else ""
 			else:
-				_status_label.text = "🤖 %s فکر می‌کند…%s%s" % [player_label(acting), owed, next_line]
+				_status_label.text = "🤖 %s فکر می‌کند…%s" % [player_label(acting), owed]
 
 
 func _pile_column(title: String, card_view: EKCardView,
 		caption: String) -> VBoxContainer:
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 4)
-	col.add_child(_label(title, 20, true))
 	card_view.disabled = true
 	card_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.add_child(card_view)
-	col.add_child(_label(caption, 19))
+	col.add_child(_label(caption, 19, true))
+	col.set_meta("title", title)
 	return col
 
 
@@ -1520,23 +1804,23 @@ func _refresh_piles(view: Dictionary) -> void:
 	_sig_piles = sig
 	if _pile_widgets.is_empty():
 		_clear_box(_piles_row)
-		var draw_view := EKCardView.new({}, true, Vector2(104, 146))
+		var draw_view := EKCardView.new({}, true, Vector2(138, 193))
 		var draw_col := _pile_column("دستهٔ کشیدن", draw_view, "")
 		_piles_row.add_child(draw_col)
-		var discard_view := EKCardView.new({}, true, Vector2(104, 146))
+		var discard_view := EKCardView.new({}, true, Vector2(138, 193))
 		var discard_col := _pile_column("دورریز", discard_view, "")
 		_piles_row.add_child(discard_col)
-		var info_label := _label("", 20, true)
-		info_label.custom_minimum_size = Vector2(210, 0)
+		var info_label := _label("", 21, true)
+		info_label.custom_minimum_size = Vector2(150, 0)
 		_piles_row.add_child(info_label)
 		_pile_widgets = {
-			"draw_caption": draw_col.get_child(2),
+			"draw_caption": draw_col.get_child(1),
 			"discard_view": discard_view,
-			"discard_caption": discard_col.get_child(2),
+			"discard_caption": discard_col.get_child(1),
 			"info": info_label, "texts": {},
 		}
 	var texts: Dictionary = _pile_widgets["texts"]
-	var draw_caption := "%s کارت" % fa_num(int(view["draw_pile_size"]))
+	var draw_caption := "دستهٔ کشیدن: %s" % fa_num(int(view["draw_pile_size"]))
 	if texts.get("draw") != draw_caption:
 		texts["draw"] = draw_caption
 		(_pile_widgets["draw_caption"] as Label).text = draw_caption
@@ -1547,15 +1831,14 @@ func _refresh_piles(view: Dictionary) -> void:
 	else:
 		discard_view.set_card(discard[discard.size() - 1], false)
 		discard_view.modulate = Color.WHITE
-	var discard_caption := "خالی" if discard.is_empty() \
-		else "%s کارت" % fa_num(discard.size())
+	var discard_caption := "دورریز: خالی" if discard.is_empty() \
+		else "دورریز: %s" % fa_num(discard.size())
 	if texts.get("discard") != discard_caption:
 		texts["discard"] = discard_caption
 		(_pile_widgets["discard_caption"] as Label).text = discard_caption
-	var info := "نوبت شمارهٔ %s" % fa_num(int(view["turn_number"]))
+	var info := ""
 	if engine.owed_turns() > 1:
-		info += "\n⚔️ بدهی نوبت: %s" % fa_num(engine.owed_turns())
-	info += "\nآخرین بازمانده برنده است 🏆"
+		info = "⚔️ بدهی\nنوبت: %s" % fa_num(engine.owed_turns())
 	if texts.get("info") != info:
 		texts["info"] = info
 		(_pile_widgets["info"] as Label).text = info
@@ -1609,6 +1892,8 @@ func _refresh_hand(view: Dictionary) -> void:
 		_layout_fan()
 		return
 	_sig_hand = sig
+	if _drag.is_empty():
+		_fan_offset = 0.0
 	for child in _hand_box.get_children():
 		if not (child is EKCardView):
 			_hand_box.remove_child(child)
@@ -1627,7 +1912,7 @@ func _refresh_hand(view: Dictionary) -> void:
 		_hand_box.add_child(hidden)
 		_desc_label.text = ""
 		return
-	_hand_title.text = "🃏 دست %s (%s کارت) — بکش بالا بازی کن، بکش کنار مرتب کن" % [
+	_hand_title.text = "🃏 دست %s (%s کارت)" % [
 		player_label(viewer_id),
 		fa_num(int(view["players"][viewer_id]["hand_size"]))]
 	var legal := _legal_card_ids(viewer_id)
@@ -1642,7 +1927,7 @@ func _refresh_hand(view: Dictionary) -> void:
 		seen[cid] = true
 		var cv = _hand_views.get(cid)
 		if cv == null or not is_instance_valid(cv):
-			cv = EKCardView.new(card, false, Vector2(150, 210))
+			cv = EKCardView.new(card, false, _fan_card_size())
 			cv.gui_input.connect(_on_fan_gui_input.bind(card))
 			_hand_views[cid] = cv
 		cv.set_card(card, false)
@@ -1673,8 +1958,17 @@ func _refresh_hand(view: Dictionary) -> void:
 	_update_desc(hand)
 
 
-## Positions the fan: overlapping arc, selected card raised + enlarged,
-## sideways browse offset applied to the whole fan.
+## Positions the fan: large centred overlapping arc filling the bottom
+## of the screen. Computes target transforms; _process lerps cards to
+## them, so neighbours part smoothly around a dragged card's live
+## reorder slot and everything settles softly on release.
+func _fan_card_size() -> Vector2:
+	var h := 300.0
+	if _hand_box != null and _hand_box.size.y > 100.0:
+		h = clampf(_hand_box.size.y * 0.94, 230.0, 330.0)
+	return Vector2(h * 0.714, h)
+
+
 func _layout_fan() -> void:
 	if _hand_box == null or viewer_id < 0:
 		return
@@ -1688,27 +1982,77 @@ func _layout_fan() -> void:
 	var width := _hand_box.size.x
 	if width < 100.0:
 		width = 684.0
-	var card_size := Vector2(150, 210)
-	var spacing := 96.0
+	var box_h := _hand_box.size.y
+	if box_h < 100.0:
+		box_h = 320.0
+	var card_size := _fan_card_size()
+	var spacing := card_size.x * 0.62
 	if n > 1:
-		spacing = minf(96.0, (width - card_size.x - 16.0) / float(n - 1))
-		spacing = maxf(spacing, 34.0)
+		spacing = minf(spacing, (width - card_size.x - 8.0) / float(n - 1))
+		spacing = maxf(spacing, 30.0)
 	var total := card_size.x + spacing * float(n - 1)
+	# Centred, and the browse offset can never push the fan off-screen.
+	var max_offset := maxf(0.0, (width - total) * 0.5)
+	_fan_offset = clampf(_fan_offset, -max_offset, max_offset)
 	var start_x := (width - total) * 0.5 + _fan_offset
+	var base_y := box_h - card_size.y - 6.0
 	var mid := float(n - 1) * 0.5
+	var drag_cid := int(_drag.get("card_id", -1)) if not _drag.is_empty() else -1
+	var insert_idx := -1
+	if drag_cid >= 0 and bool(_drag.get("moved", false)):
+		insert_idx = int(_drag.get("insert_idx", -1))
 	for i in n:
 		var cv: EKCardView = cards[i]
-		if not _drag.is_empty() and int(_drag.get("card_id", -1)) == int(cv.card.get("id", -2)):
-			continue # dragged card follows the finger instead
+		var cid := int(cv.card.get("id", -1))
+		if cid == drag_cid:
+			continue # dragged card follows the finger (see _process)
+		var x := start_x + spacing * float(i)
+		# Neighbours part around the live reorder slot.
+		if insert_idx >= 0:
+			if i < insert_idx:
+				x -= spacing * 0.42
+			elif i > insert_idx:
+				x += spacing * 0.42
 		var t := (float(i) - mid) / maxf(1.0, mid)
-		var selected := int(cv.card.get("id", -1)) in selected_ids
+		var selected := cid in selected_ids
+		var pos := Vector2(x, base_y + absf(t) * 20.0
+			- (40.0 if selected else 0.0))
 		cv.size = card_size
 		cv.pivot_offset = Vector2(card_size.x * 0.5, card_size.y)
-		cv.position = Vector2(start_x + spacing * float(i),
-			26.0 + absf(t) * 26.0 - (44.0 if selected else 0.0))
-		cv.rotation_degrees = t * 13.0
-		cv.scale = Vector2(1.16, 1.16) if selected else Vector2.ONE
+		_fan_targets[cid] = {"pos": pos, "rot": t * 11.0,
+			"scale": Vector2(1.14, 1.14) if selected else Vector2.ONE,
+			"z": 100 if selected else i}
+		if cv.position == Vector2.ZERO:
+			cv.position = pos
+			cv.rotation_degrees = t * 11.0
 		cv.z_index = 100 if selected else i
+
+
+## Smooth motion: dragged card eases after the finger with a tilt;
+## every other card eases to its fan target (parting / settling).
+func _animate_fan(delta: float) -> void:
+	if _hand_box == null or not _hand_box.visible:
+		return
+	var k := clampf(delta * 14.0, 0.0, 1.0)
+	var drag_cid := int(_drag.get("card_id", -1)) if not _drag.is_empty() else -1
+	for child in _hand_box.get_children():
+		if not (child is EKCardView):
+			continue
+		var cv: EKCardView = child
+		var cid := int(cv.card.get("id", -1))
+		if cid == drag_cid and _drag.has("target_pos"):
+			cv.position = cv.position.lerp(_drag["target_pos"],
+				clampf(delta * 22.0, 0.0, 1.0))
+			var tilt := clampf(float(_drag.get("tilt", 0.0)), -18.0, 18.0)
+			cv.rotation_degrees = lerpf(cv.rotation_degrees, tilt, k)
+			cv.scale = cv.scale.lerp(Vector2(1.09, 1.09), k)
+			cv.z_index = 200
+		elif _fan_targets.has(cid):
+			var target: Dictionary = _fan_targets[cid]
+			cv.position = cv.position.lerp(target["pos"], k)
+			cv.rotation_degrees = lerpf(cv.rotation_degrees,
+				float(target["rot"]), k)
+			cv.scale = cv.scale.lerp(target["scale"], k)
 
 
 func _on_fan_gui_input(event: InputEvent, card: Dictionary) -> void:
@@ -1720,42 +2064,77 @@ func _on_fan_gui_input(event: InputEvent, card: Dictionary) -> void:
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if mb.pressed:
+			var cv0 = _hand_views.get(cid)
+			var start_pos := Vector2.ZERO
+			if cv0 != null and is_instance_valid(cv0):
+				start_pos = (cv0 as Control).position
+			var order: Array = _hand_order.get(viewer_id, [])
 			_drag = {"card_id": cid, "card": card, "start": mb.global_position,
 				"last": mb.global_position, "moved": false,
-				"velocity_x": 0.0, "reordered": false}
+				"velocity_x": 0.0, "start_pos": start_pos,
+				"target_pos": start_pos, "tilt": 0.0,
+				"insert_idx": order.find(cid)}
 			_fan_velocity = 0.0
+			_fan_offset = 0.0
 		elif not _drag.is_empty() and int(_drag["card_id"]) == cid:
 			var delta: Vector2 = mb.global_position - _drag["start"]
 			var was_moved: bool = _drag["moved"]
-			_fan_velocity = float(_drag.get("velocity_x", 0.0))
 			_drag = {}
 			if delta.y < -78.0 and absf(delta.y) > absf(delta.x):
 				_drag_up_play(card)
 			elif not was_moved:
 				_on_card_tapped(card)
 			else:
-				_sig_hand = "" # relayout after reorder/browse
-				_refresh()
+				# Soft settle back into the (possibly new) slot.
+				_layout_fan()
 	elif event is InputEventMouseMotion and not _drag.is_empty() \
 			and int(_drag["card_id"]) == cid:
 		var mm := event as InputEventMouseMotion
 		var delta: Vector2 = mm.global_position - _drag["start"]
-		if delta.length() > 12.0:
+		if delta.length() > 10.0:
 			_drag["moved"] = true
 		_drag["velocity_x"] = mm.velocity.x
 		_drag["last"] = mm.global_position
-		var cv = _hand_views.get(cid)
-		if cv != null and is_instance_valid(cv):
-			cv.position += mm.relative
-			cv.rotation_degrees = clampf(delta.x * 0.04, -16.0, 16.0)
-			cv.z_index = 200
-		# Sideways drag reorders once it crosses a neighbour slot, and
-		# also browses the fan (offset + release inertia).
-		if absf(delta.x) > 64.0 and absf(delta.x) > absf(delta.y) \
-				and not bool(_drag.get("reordered", false)):
-			_drag["reordered"] = true
-			_reorder_hand_card(cid, 1 if delta.x > 0.0 else -1)
-		_fan_offset = clampf(delta.x * 0.25, -160.0, 160.0)
+		_drag["target_pos"] = (_drag["start_pos"] as Vector2) + delta
+		_drag["tilt"] = clampf(mm.velocity.x * 0.012 + delta.x * 0.03,
+			-18.0, 18.0)
+		# Live reorder: the slot under the dragged card's centre is
+		# where it will land; neighbours part around it immediately.
+		if bool(_drag["moved"]) and absf(delta.y) < 110.0:
+			var order: Array = _hand_order.get(viewer_id, []).duplicate()
+			var cur := order.find(cid)
+			if cur >= 0 and order.size() > 1:
+				var cv = _hand_views.get(cid)
+				var centre_x := 0.0
+				if cv != null and is_instance_valid(cv):
+					centre_x = (cv as Control).position.x \
+						+ (cv as Control).size.x * 0.5
+				var width := _hand_box.size.x
+				if width < 100.0:
+					width = 684.0
+				var card_size := _fan_card_size()
+				var spacing := minf(card_size.x * 0.62,
+					(width - card_size.x - 8.0) / float(order.size() - 1))
+				spacing = maxf(spacing, 30.0)
+				var total := card_size.x + spacing * float(order.size() - 1)
+				var start_x := (width - total) * 0.5
+				var slot := int(round((centre_x - start_x
+					- card_size.x * 0.5) / spacing))
+				slot = clampi(slot, 0, order.size() - 1)
+				if slot != cur:
+					order.remove_at(cur)
+					order.insert(slot, cid)
+					_hand_order[viewer_id] = order
+					# Keep view child order matching the new slot order
+					# without rebuilding the hand mid-drag.
+					var views: Array = []
+					for id in order:
+						if _hand_views.has(int(id)):
+							views.append(_hand_views[int(id)])
+					for vi in views.size():
+						_hand_box.move_child(views[vi], vi)
+				_drag["insert_idx"] = slot
+		_layout_fan()
 
 
 func _reorder_hand_card(cid: int, step: int) -> void:
@@ -1818,8 +2197,7 @@ func _card_in_hand(cid: int) -> Dictionary:
 
 func _update_desc(hand: Array) -> void:
 	if selected_ids.is_empty():
-		_desc_label.text = "یک کارت را لمس کن تا توضیحش را ببینی." \
-			if viewer_id >= 0 else ""
+		_desc_label.text = ""
 		return
 	var names: Array[String] = []
 	var desc := ""
@@ -1882,8 +2260,18 @@ func _refresh_overlays(view: Dictionary) -> void:
 		sig += "|" + _pending_signature() + "|" + str(_eligible_humans())
 	var rebuild := sig != _sig_overlays
 	_sig_overlays = sig
-	# Cover (pass-device / privacy) has top priority.
+	# Cover (pass-device / privacy) has top priority. Actually remove the
+	# hand from the screen too; a translucent cover alone is not privacy.
 	_cover_overlay.visible = _cover_mode != ""
+	# During a Nope window in a multi-human game the phone is shared:
+	# the viewer's fan hand must not sit on top of (or leak through)
+	# the reaction overlay. A sole human keeps their hand visible.
+	var hide_hand := _cover_mode != "" \
+		or (engine.pending_open() and human_count() > 1)
+	if _hand_box != null:
+		_hand_box.visible = not hide_hand
+	if _hand_title != null:
+		_hand_title.visible = not hide_hand
 	if _cover_mode != "" and rebuild:
 		_build_cover()
 	_nope_overlay.visible = engine.pending_open() and _cover_mode == "" \
@@ -2300,6 +2688,85 @@ func run_smoke() -> bool:
 	_show_privacy_cover()
 	if _cover_mode != "privacy":
 		failures.append("privacy cover not shown")
+	if _hand_box.visible or _hand_title.visible:
+		failures.append("privacy cover leaves hand visible")
+	if _cover_overlay.z_index <= 200:
+		failures.append("cover overlay below fan-card z_index")
+	# Nope window (multi-human): fan hand must hide, overlay on top.
+	_cover_mode = ""
+	var actor := engine.acting_player_id()
+	viewer_id = actor
+	_refresh()
+	var opened := false
+	for m in engine.legal_moves(actor):
+		if String(m.get("type", "")) == "play_card":
+			var r := apply_ui_action(m)
+			if bool(r.get("ok", false)) and engine.pending_open():
+				opened = true
+				break
+	if not opened:
+		failures.append("smoke could not open a Nope window")
+	else:
+		if _hand_box.visible or _hand_title.visible:
+			failures.append("Nope window leaves fan hand visible")
+		if not _nope_overlay.visible:
+			failures.append("Nope overlay not visible while pending")
+		if _nope_overlay.z_index <= 200:
+			failures.append("Nope overlay below fan-card z_index")
+	# v1.3: sound OFF by default (absent setting), toggle flips+persist.
+	var absent := "user://smoke_absent_settings.cfg"
+	if FileAccess.file_exists(absent):
+		DirAccess.remove_absolute(absent)
+	if _load_sound_setting(absent):
+		failures.append("sound not off by default when setting absent")
+	var tmp_cfg := "user://smoke_settings.cfg"
+	if FileAccess.file_exists(tmp_cfg):
+		DirAccess.remove_absolute(tmp_cfg)
+	set_sound_enabled(true, tmp_cfg)
+	if not sound_enabled or not _load_sound_setting(tmp_cfg):
+		failures.append("sound toggle on did not persist")
+	set_sound_enabled(false, tmp_cfg)
+	if sound_enabled or _load_sound_setting(tmp_cfg):
+		failures.append("sound toggle off did not persist")
+	sound_enabled = _load_sound_setting() # restore real setting
+	_open_settings()
+	if not _settings_overlay.visible or _sound_toggle_btn == null:
+		failures.append("settings overlay/toggle not shown")
+	_settings_overlay.visible = false
+	# v1.3: no repeated turn banner text; arrow shows direction instead.
+	if "نوبت اوست" in _status_label.text or "نفر بعدی" in _status_label.text:
+		failures.append("turn banner text still in status")
+	for w in _player_widgets:
+		var t: String = (w["label"] as Label).text
+		if "نوبت اوست" in t or "نفر بعدی" in t:
+			failures.append("turn banner text still on player panel")
+	# v1.3: draggable seats — moving a card changes clockwise order.
+	_show_seating([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+		{"kind": "human", "difficulty": "", "name": "ج"},
+		{"kind": "human", "difficulty": "", "name": "د"},
+	])
+	await get_tree().process_frame
+	var order_before := seat_order.duplicate()
+	# Drag the bottom player (first clockwise from right) to the top:
+	# their place in the order must change.
+	var bottom_pid := -1
+	for pid in _seat_positions.keys():
+		if (_seat_positions[pid] as Vector2).y > 0.8:
+			bottom_pid = int(pid)
+	if bottom_pid < 0:
+		failures.append("no bottom seat found for drag test")
+	else:
+		_move_seat_to(bottom_pid, Vector2(0.62, 0.10))
+		if seat_order == order_before:
+			failures.append("dragging seat did not change turn order")
+		if seat_order != EKTableLayout.order_from_positions(_seat_positions):
+			failures.append("seat order not clockwise from positions")
+		_update_seating_preview()
+		if _seating_arrow == null or not _seating_arrow.visible:
+			failures.append("seating arrow preview not visible")
+	_seating_panel.visible = false
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,

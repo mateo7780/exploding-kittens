@@ -71,6 +71,32 @@ static func swap_seats(seat_order: Array, seat_a: int, seat_b: int) -> Array:
 	return out
 
 
+## Free-drag seating (v1.3): players place their profile cards anywhere
+## around the table; turn order is the clockwise order of the cards'
+## angles around the table centre. positions: pid -> Vector2 (fraction
+## of screen size). Screen coords have y down, so ascending atan2 angle
+## walks clockwise visually (right -> bottom -> left -> top).
+static func order_from_positions(positions: Dictionary,
+		centre := Vector2(0.5, 0.5)) -> Array:
+	var pids: Array = positions.keys()
+	pids.sort_custom(func(a, b) -> bool:
+		var pa: Vector2 = positions[a] - centre
+		var pb: Vector2 = positions[b] - centre
+		return atan2(pa.y, pa.x) < atan2(pb.y, pb.x))
+	return pids
+
+
+## Card rotation so its text reads upright for a player sitting at
+## `pos` (fraction of screen size): bottom 0, left +90, top 180,
+## right -90, continuous in between.
+static func rotation_for_position(pos: Vector2,
+		centre := Vector2(0.5, 0.5)) -> float:
+	var d := pos - centre
+	if d.length() < 0.001:
+		return 0.0
+	return rad_to_deg(atan2(d.y, d.x)) - 90.0
+
+
 ## Seat index a player sits at, or -1.
 static func seat_of(seat_order: Array, player_id: int) -> int:
 	for i in seat_order.size():

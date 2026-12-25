@@ -208,3 +208,20 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   (binaries omitted from snapshot as before). Screenshots (seating /
   table / fan) taken under Xvfb; emoji glyphs show as tofu there —
   on-phone rendering still to be confirmed by Hosein.
+
+## v1.2 — Privacy cover fix + table/fan feel (2026-12-25)
+
+- Fixed privacy-cover bug Hosein caught on his phone: fan cards
+  (z_index up to 200) drew above the «دست‌ها مخفی شدند» cover. Overlays
+  now z_index=1000 (z_as_relative=false) and the hand box/title are
+  hidden under the cover; smoke assertions guard the z-order and the
+  cover screenshot shows no hand at all.
+- Free-drag seating: profile cards can be dragged anywhere around the
+  table; turn order = clockwise angle order (`order_from_positions`),
+  card rotation follows position. Direction arrow on the table.
+- Larger fan cards on a felt-green table; settings button.
+- Tests: core 432, AI 881, table 60, UI smoke PASS.
+- Android v1.2 (code 3), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.2.apk`, sha256
+  4ece2d51611831c657365c31d56a982bf04d90851baeb143a0b9818072b9580a.
+  On-phone feel/rendering still to be confirmed by Hosein.
