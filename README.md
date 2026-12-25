@@ -1,0 +1,210 @@
+# Exploding Cats — Godot 4
+
+Offline card game. Stage 2: **pure-logic core engine**. Stage 3: **Persian
+UI + Pass & Play** (main menu, game table, pass-device cover, Nope window,
+target/future/defuse overlays, result screen). Rules are implemented exactly
+as extracted in stage 1 from the fan-made source
+(`../REPORT_FA.md`, `../rules-extract.json`, DomiIRL/exploding-kittens
+@ `0af5be3`). Project name is "Exploding Cats".
+
+**Artwork:** at Hosein's instruction the original card images from the
+cloned source repo are used (`assets/cards/`, see `assets/cards/NOTICE.md`
+for the honest licence status: they are scans of the official printed
+cards; the source repo's MIT licence covers its code, not necessarily this
+artwork; this is a private/offline build). A coloured procedural fallback
+face is kept for any missing image. Font: Vazirmatn (OFL 1.1, licence in
+`assets/fonts/OFL.txt`) — Godot's default font has no Persian glyphs.
+
+## Layout
+
+```
+project.godot            Godot 4.4, mobile renderer, 720x1280 portrait
+data/cards.json          card catalog (counts, variants, effects)
+data/rules.json          setup / turn flow / edge cases, machine-readable
+scripts/core/
+  card.gd                EKCard — {id, name, variant}, sort order
+  player.gd              EKPlayer — hand + queries (pairs, sorted hand)
+  deck.gd                EKDeck — base-deck composition, seeded shuffle
+  game_state.gd          EKGameState — full state, view_for() hidden-info view
+  rules_validator.gd     EKRulesValidator — validate_action(), legal_moves(), can_nope()
+  turn_manager.gd        EKTurnManager — turns-remaining counter, Attack stacking
+  game_engine.gd         EKGameEngine — setup, actions, pending/Nope window, events
+scripts/ui/
+  main.gd                menu + table + overlays + pass-&-play + AI driving
+  card_view.gd           EKCardView — artwork face / coloured fallback
+  card_catalog.gd        Persian names, colours, artwork lookup
+scenes/main.tscn         main scene (portrait 720x1280, touch-first)
+assets/cards/            card artwork copied from source repo (see NOTICE.md)
+assets/fonts/            Vazirmatn Regular/Bold (OFL)
+tests/run_tests.gd       headless core test suite (432 checks)
+tests/ui_smoke.gd        headless UI smoke test
+```
+
+## Run tests
+
+```
+godot --headless --path . --import          # once, registers global classes
+godot --headless --path . --script tests/run_tests.gd
+# RESULT: 432 passed, 0 failed   (exit code 0)
+godot --headless --path . --script tests/ui_smoke.gd   # or: -- --smoke
+# UI SMOKE PASS ...   (exit code 0)
+godot --path .          # play (menu -> 2-5 slots Human/AI -> start)
+# screenshots (needs a display or Xvfb):
+xvfb-run godot --rendering-driver opengl3 --path . -- --screenshot-game=/tmp/game.png
+# also --screenshot-menu=... and --screenshot-cover=...
+```
+
+Verified with Godot 4.4.1-stable (linux x86_64).
+
+## Engine API (for UI/AI builders)
+
+```gdscript
+var engine := EKGameEngine.new()
+engine.setup(player_count, seed, names, config)  # 2..5 players; seed 0 = random
+engine.legal_moves(player_id)        # Array of action Dictionaries
+engine.apply_action(action)          # -> {ok, error, events}; illegal = no state change
+engine.view_for(player_id)           # hidden-info-safe state for rendering / bot input
+engine.acting_player_id()            # who must act; -1 during Nope window / game over
+engine.advance_time(delta_ms)        # drive the Nope-window clock (UI: from _process)
+engine.drain_events()                # queued event Dictionaries
+engine.event_emitted.connect(...)    # same events as a signal
+```
+
+Convenience wrappers: `play_card`, `play_cat_pair`, `play_nope`, `draw_card`,
+`choose_target`, `give_card`, `close_future`, `defuse(player, insert_index)`,
+`resolve_pending_now()`.
+
+Action dictionaries: `play_card{player_id,card_id}`,
+`play_cat_pair{player_id,card_id,second_card_id}`, `play_nope{...}`,
+`draw_card{player_id}`, `choose_target{player_id,target_id}`,
+`give_card{player_id,card_id}`, `close_future{player_id}`,
+`defuse{player_id,insert_index}` (legal moves enumerate every index
+`0..draw_pile.size()`).
+
+Config: `pending_window_ms` (default 3000, as source) and
+`auto_resolve_pending` (default false). The engine owns no real timer: the
+caller advances its clock. For bots/headless play, either jump the clock
+past expiry after giving bots a chance to Nope, or set
+`pending_window_ms=0` / `auto_resolve_pending=true` to resolve immediately
+(Nope then impossible). Events carry `visible_to` when private (drawn card,
+stolen/given card, future view); absent means public. The defuse insert
+position is deliberately not in any event.
+
+## Rules implemented
+
+- 2–5 players, play order shuffled once; 45-card base deck; hand = 7 from
+  deck + 1 forced Defuse; then extra Defuses `min(6-N, 2)` and Exploding
+  Kittens `N-1` shuffled into the draw pile (totals 50/52/54/55 cards).
+- Play any number of cards, then draw (top = index 0) to end the turn.
+- Every non-Nope play discards the card(s) immediately (cat pair: both) and
+  opens a pending window (default 3000 ms); the effect resolves on expiry
+  unless Noped. Nope toggles cancellation, restarts the window; you cannot
+  Nope your own un-noped card or Nope right after your own Nope, but may
+  re-Nope after someone else. Noped cards stay in the discard, turn continues.
+- Attack: end your turn(s) without drawing; next alive player owes 2 turns,
+  stacking 4/6/8 (source counter: `turns_remaining += 3`, end-of-turn
+  decrement; `owed_turns = max(1, counter-1)`). Attacking after completing
+  one owed turn passes remaining+2. Skip closes exactly one owed turn.
+- Favor: target (alive, ≥1 card) chooses a card to give; single valid
+  target auto-selected; unplayable with no valid target. Cat pair (same
+  variant) is the only combo: steal 1 random card from a chosen valid
+  target. If all targets vanish during the Nope window, the effect fizzles
+  (as in source).
+- Shuffle; See the Future (top 3, private, order unchanged, close to
+  continue); Defuse reinsert at chosen index `0..size` (0 = top), then turn
+  ends; empty-pile defuse auto-reinserts on top with no prompt.
+- Kitten without Defuse: eliminated, whole hand to discard, turn passes;
+  last alive player wins. Empty-pile draw eliminates (source guard).
+
+## Deviations from source
+
+1. **Cat cards: 5 variants × 4 copies** instead of the source bug
+   (4 variants × 5; variant 4 artwork never dealt). Total stays 20.
+   Nope stays ×4 exactly as the source deck (its 5th artwork unused).
+2. **Explicit action results** `{ok, error}` instead of the source's
+   catch-and-log silent no-op. State is unchanged on illegal actions either
+   way; this is an API improvement, not a rules change.
+3. **Elimination while owing turns**: owed turns are discarded and the next
+   player starts with 1 (source counter could keep a dead player current;
+   the extract specifies the turn passes).
+4. No lobby/networking/chat/player-removal (multiplayer-only in source);
+   no optional open-cards/spectator rules (can be added to `view_for`).
+
+## UI / Pass & Play (stage 3)
+
+- Menu: 2-5 slots, each Human / AI Easy / AI Medium / AI Hard with an
+  editable name, Persian how-to-play summary, big touch buttons.
+- Table: only the current viewer's hand is rendered (`view_for`), draw pile
+  + count, discard top, other players as panels with hand counts / alive /
+  owed-turns, public-only event log (private events with `visible_to` never
+  reach the log), tap a card for its Persian description, Play / Draw
+  buttons, cat-pair selection (tap two matching cats).
+- Overlays: Nope window (5 s countdown bar, a named Nope button per
+  eligible human, "nobody Nopes" fast-forward; bots decide via the AI),
+  target choice (favor / cat pair), See-the-Future peek (private), Defuse
+  insert position (slider + top/middle/bottom presets), favor give-card
+  banner over the hand, result screen (play again / menu).
+- Privacy: with 2+ humans a pass-device cover hides the hand between human
+  turns (also before favor-give / future / defuse stages for a different
+  human); on `NOTIFICATION_APPLICATION_FOCUS_OUT` / paused a privacy cover
+  appears immediately and the Nope clock freezes. AI turns run
+  automatically with delays and public announcements, no hand reveal
+  (with a single human, their own hand stays visible during AI turns).
+- Sound: one tiny generated UI click (no audio exists in the source).
+- AI hookup: `scripts/ai/game_ai.gd` (class `EKAI`, static
+  `choose_action(engine, player_id, difficulty) -> Dictionary`, difficulty
+  `"easy"/"medium"/"hard"`, `{}` = pass in a Nope window) is used when
+  present and loadable; otherwise a simple legal-move fallback picker in
+  `main.gd` drives the bots, so the UI works with or without the AI module.
+
+## Stage 5 — Android APK + source snapshot (2026-12-25)
+
+- Tests (Godot 4.4.1 headless): core `432 passed, 0 failed`; AI
+  `881 passed, 0 failed` (210 bot-vs-bot games); UI smoke PASS.
+- Android: `export_presets.cfg` preset "Android", package
+  `ir.zenmax.explodingcats`, version 1.0 (code 1), portrait, min SDK 21 /
+  target SDK 34 (Godot 4.4.1 template), **no permissions at all** (no
+  INTERNET — fully offline), arm64-v8a only (armeabi-v7a dropped so the
+  debug APK stays under Telegram's bot upload limit; Hosein's phone is
+  arm64), debug-keystore signed. Exported APK:
+  `publish/ExplodingCats-1.0.apk` (not in this repo snapshot).
+- **Snapshot note:** this GitHub snapshot contains only UTF-8 text
+  (`.gd`/`.gd.uid`, `.tscn`, `project.godot`, `export_presets.cfg`, data
+  JSON, README/NOTICE/OFL, and `.import` metadata). Omitted binaries,
+  kept locally only: the 42 card images under `assets/cards/` (see
+  `assets/cards/NOTICE.md` for licence status), the two Vazirmatn `.ttf`
+  fonts, `icon.png`, the `.godot/` import cache, and `publish/` (APK).
+  To rebuild from this snapshot, restore those binaries at the same
+  paths first.
+
+## v1.1 — Table mode update (2026-12-25)
+
+Approved by Hosein after on-phone discussion of the Nope information leak:
+
+- **Modes:** solo vs bots, pass-and-play, and **table mode** (phone in the
+  middle of the table). Pre-game seating screen: profile cards at each
+  seat (2-5 layouts, rotated toward the player), tap two cards to swap
+  seats; play follows physical seat order with a random starter.
+- **Public table view:** per-player profile cards (colour/avatar/name,
+  hand count, owed turns, greyed when eliminated), current-player
+  highlight, next-player badge, direction arrow (engine `direction`
+  var ready for a future Reverse card; none in base game). The phone is
+  picked up only for private actions (own hand, favor give, future peek,
+  defuse, target choice).
+- **Nope privacy:** fixed 4 s always-on reaction window after every card
+  play — identical duration whether or not anyone holds a Nope, never
+  closes early, no named reactors. Every player has their own «نه!»
+  button that always looks active; pressing it without a Nope (or as the
+  actor) gives the identical bluff animation and reveals nothing.
+  Original rule kept: any non-actor may Nope.
+- **Target choice:** Favor and cat-pair steal let the player choose the
+  target in 3+ player games (single valid target auto-selects).
+- **Fan hand:** overlapping fan of large cards; tap raises/enlarges,
+  drag up plays, drag sideways reorders/browses with inertia.
+- Tests: core 432, AI 881, table/Nope-privacy/target 56
+  (`tests/table_tests.gd`), UI smoke PASS.
+- Android v1.1 (code 2), package `ir.zenmax.explodingcats`, no
+  permissions, debug-signed, arm64. APK `publish/ExplodingCats-1.1.apk`
+  (binaries omitted from snapshot as before). Screenshots (seating /
+  table / fan) taken under Xvfb; emoji glyphs show as tofu there —
+  on-phone rendering still to be confirmed by Hosein.
