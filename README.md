@@ -225,3 +225,30 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.2.apk`, sha256
   4ece2d51611831c657365c31d56a982bf04d90851baeb143a0b9818072b9580a.
   On-phone feel/rendering still to be confirmed by Hosein.
+
+## v1.4 — Touch intent, no centre-phone lock (2026-12-26)
+
+- No centre-phone lock: after a private action the public table (with
+  per-player Nope buttons) returns immediately; only secret choices
+  (defuse reinsert position, future peek, target choice) stay private.
+- Hand touch intent: sliding over the fan browses (card under finger
+  enlarges, nothing attaches); holding still 300ms picks the card up;
+  neighbours part around the preview slot and releasing in the hand
+  commits the reorder. Dragging a picked playable card into the centre
+  play zone and releasing plays it; a cat pair shows a translucent x2
+  ghost partner. Tap still selects, play button still works.
+- Draw by pulling the top deck card toward your hand: release past the
+  110px threshold (or short-tap the deck) to draw, release earlier and
+  it snaps back. The drawn face flips privately in the drawer's hand;
+  bots visibly pull a face-down card back to their seat.
+- Exploding kitten is revealed publicly first (hand hidden under the
+  reveal); only the defuse reinsert position stays secret.
+- Table layout + per-player Nope fixed window kept from v1.3.
+- Tests: core 432, AI 881, table 60, UI smoke PASS (incl. v1.4 browse/
+  pickup/ghost/play-zone/deck-pull snap-back+commit/kitten assertions).
+  Screenshots (seating/table/fan/cover/browse/pickup/playzone/catpair/
+  deckpull/kitten) reviewed under Xvfb; emoji tofu there only.
+- Android v1.4 (code 5), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.4.apk` (28,904,379 bytes), sha256
+  8f8a3622bff77213a1a74d2afb6cb692371f852f8b3d1babccde1237d5f9648a.
+  On-phone test still pending Hosein's report.

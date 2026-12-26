@@ -15,6 +15,13 @@ extends Control
 ## regardless of who holds a Nope, and it never closes early — that is
 ## what stops the window itself leaking who has a Nope.
 const PENDING_WINDOW_MS := 4000
+## v1.4 touch intent: sliding over the fan only browses (card enlarges,
+## nothing attaches); holding still this long picks the card up.
+const HOLD_PICKUP_MS := 300
+## v1.4 draw-by-pulling: the deck card must be pulled at least this far
+## toward the player's own seat/hand (down, in the private view) and
+## released there to commit the draw; releasing earlier snaps it back.
+const DRAW_PULL_THRESHOLD := 110.0
 const MODE_LABELS := ["تک‌نفره با ربات 🤖", "دست‌به‌دست 📱", "حالت میز 🪑"]
 const MODE_VALUES := ["solo", "pass", "table"]
 const FA_DIGITS := ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"]
@@ -54,7 +61,16 @@ var _fan_targets: Dictionary = {} # card_id -> {pos, rot, scale, z}
 var _hand_order: Dictionary = {} # pid -> Array[int] display order (fan)
 var _fan_offset := 0.0 # sideways browse shift, with inertia
 var _fan_velocity := 0.0
-var _drag: Dictionary = {} # active fan-card gesture state
+var _drag: Dictionary = {} # active fan-card gesture state (browse/picked)
+var _browse_id := -1 # card enlarged while browsing the fan (not attached)
+var _play_zone: PanelContainer # centre drop zone, shown only if playable
+var _play_zone_label: Label
+var _pair_ghost: EKCardView # translucent ×2 partner while dragging a cat
+var _deck_pull: Dictionary = {} # active draw-by-pulling gesture state
+var _pull_card: EKCardView # separated top card following the finger
+var _kitten_overlay: Control
+var _kitten_box: VBoxContainer
+var _kitten_reveal: Dictionary = {} # {player_id, card} public reveal
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
@@ -170,6 +186,14 @@ func _ready() -> void:
 		_open_settings()
 		await get_tree().create_timer(0.4).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-settings="))
+	elif _arg_value(args, "--screenshot-state=") != "":
+		# v1.4 touch states: browse|pickup|playzone|catpair|deckpull|kitten
+		# usage: --screenshot-state=browse:/tmp/browse.png
+		fast_mode = true
+		var spec := _arg_value(args, "--screenshot-state=")
+		var sep := spec.find(":")
+		await _setup_screenshot_state(spec.substr(0, sep))
+		await _take_screenshot(spec.substr(sep + 1))
 	elif _arg_value(args, "--screenshot-game=") != "":
 		fast_mode = true
 		start_game([
@@ -195,6 +219,78 @@ func _take_screenshot(path: String) -> void:
 	var err := img.save_png(path)
 	print("SCREENSHOT ", path, " err=", err, " size=", img.get_size())
 	get_tree().quit(0 if err == OK else 1)
+
+
+## Deterministic v1.4 touch-state screenshots: crafted hand (attack,
+## skip, cat pair, favor, nope, defuse, shuffle), then drive the real
+## gesture functions so the picture shows the actual interaction state.
+func _setup_screenshot_state(state_name: String) -> void:
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "حسین"},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات ۱"},
+		{"kind": "ai", "difficulty": "hard", "name": "ربات ۲"},
+	], 20261226, PENDING_WINDOW_MS)
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 0
+	viewer_id = 0
+	var crafted: Array = []
+	var specs := [[EKCard.ATTACK, 0], [EKCard.SKIP, 0], [EKCard.CAT_CARD, 1],
+		[EKCard.CAT_CARD, 1], [EKCard.FAVOR, 0], [EKCard.NOPE, 0],
+		[EKCard.DEFUSE, 0], [EKCard.SHUFFLE, 0]]
+	for i in specs.size():
+		crafted.append(EKCard.new(901 + i, String(specs[i][0]),
+			int(specs[i][1])))
+	engine.state.player_by_id(0).hand = crafted
+	_hand_order[0] = [901, 902, 903, 904, 905, 906, 907, 908]
+	_sig_hand = ""
+	_sig_piles = ""
+	_refresh()
+	await get_tree().create_timer(0.5).timeout
+	# Snap fan cards to targets so the gesture starts from rest.
+	for cid in _fan_targets.keys():
+		var cv = _hand_views.get(cid)
+		if cv != null and is_instance_valid(cv):
+			cv.position = _fan_targets[cid]["pos"]
+			cv.rotation_degrees = float(_fan_targets[cid]["rot"])
+	var hand_global := _hand_box.get_global_rect()
+	match state_name:
+		"browse":
+			var p := _card_centre_global(903)
+			_fan_press(p, _card_in_hand(903))
+			_fan_motion(_card_centre_global(905), Vector2(300, 0))
+		"pickup":
+			var p := _card_centre_global(902)
+			_fan_press(p, _card_in_hand(902))
+			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
+			_maybe_pickup()
+			_fan_motion(Vector2(hand_global.position.x
+				+ hand_global.size.x * 0.72,
+				hand_global.position.y + hand_global.size.y * 0.55),
+				Vector2(200, 0))
+		"playzone":
+			var p := _card_centre_global(901)
+			_fan_press(p, _card_in_hand(901))
+			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
+			_maybe_pickup()
+			var zone := _play_zone_rect()
+			_fan_motion(zone.get_center() + Vector2(0, 90), Vector2(0, -300))
+		"catpair":
+			var p := _card_centre_global(903)
+			_fan_press(p, _card_in_hand(903))
+			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
+			_maybe_pickup()
+			var zone := _play_zone_rect()
+			_fan_motion(Vector2(zone.get_center().x,
+				zone.position.y + zone.size.y + 150.0), Vector2(0, -300))
+		"deckpull":
+			var deck_rect := _deck_global_rect()
+			_deck_press(deck_rect.get_center())
+			_deck_motion(deck_rect.get_center() + Vector2(24, 84))
+		"kitten":
+			engine.state.draw_pile.push_front(
+				EKCard.new(950, EKCard.EXPLODING_KITTEN, 0))
+			apply_ui_action({"type": "draw_card", "player_id": 0})
+	await get_tree().create_timer(0.45).timeout
 
 
 # ------------------------------------------------------------------- setup
@@ -428,6 +524,23 @@ func _build_ui() -> void:
 	_game_arrow.z_index = 50 # above panels/piles, below fan cards (100+)
 	_game_arrow.z_as_relative = false
 	add_child(_game_arrow)
+	# v1.4 centre play zone: never blocks touches; visible only while a
+	# picked-up playable card is being dragged (see _update_play_zone).
+	_play_zone = PanelContainer.new()
+	_play_zone.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_play_zone.z_index = 60
+	_play_zone.z_as_relative = false
+	_play_zone.visible = false
+	_play_zone_label = _label("", 24, true)
+	_play_zone_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_play_zone_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	_play_zone.add_child(_play_zone_label)
+	add_child(_play_zone)
+	# Kitten reveal sits above every other overlay: it is public and
+	# must be seen before the private defuse-position choice.
+	_kitten_overlay = _make_overlay()
+	_kitten_box = _overlay_box(_kitten_overlay)
+	_kitten_overlay.visible = false
 	_game_arrow.visible = false
 	for o in [_cover_overlay, _nope_overlay, _target_overlay, _future_overlay,
 			_defuse_overlay, _result_overlay, _settings_overlay]:
@@ -562,8 +675,8 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🧯 خنثی: فقط هنگام کشیدن گربهٔ انفجاری؛ گربه را مخفیانه هر جای دسته برمی‌گردانی.
 
 در حالت چندنفره روی یک گوشی، بین نوبت‌ها صفحهٔ پوشاننده می‌آید تا دست هرکس مخفی بماند؛ گوشی را به بازیکن بعدی بده و او دکمه را می‌زند.
-🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد و بعد برمی‌گرداند وسط میز.
-🃏 دست بادبزنی: کارت را لمس کن تا بالا بیاید، بکش بالا تا بازی شود، بکش کنار تا جابه‌جا شود و بقیهٔ کارت‌ها برایش جا باز کنند.
+🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
+🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش وسط صفحه تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
 
@@ -720,10 +833,12 @@ func _build_game() -> void:
 	_play_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_play_button.pressed.connect(_on_play_button)
 	actions.add_child(_play_button)
-	_draw_button = _big_button("🃏 کارت بکش", Color(0.75, 0.18, 0.18))
-	_draw_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_draw_button.pressed.connect(_on_draw_button)
-	actions.add_child(_draw_button)
+	# v1.4: no big «کارت بکش» button — drawing is pulling the top card
+	# off the deck toward your own hand (short tap on the deck works too).
+	_draw_button = null
+	var draw_hint := _label("🃏 برای کشیدن، کارت روی دسته را\nبه سمت دستت بکش 👇", 19, true)
+	draw_hint.custom_minimum_size = Vector2(300, 0)
+	actions.add_child(draw_hint)
 	box.add_child(actions)
 
 	# Favor give-card banner: sits above the hand, does not block card taps.
@@ -1167,7 +1282,7 @@ func _refresh_table() -> void:
 			EKGameState.STAGE_VIEWING_FUTURE:
 				prompt = "🔮 %s گوشی را بردارد و آینده را ببیند" % player_label(acting)
 			EKGameState.STAGE_DEFUSE:
-				prompt = "💥 %s گوشی را بردارد و گربه را خنثی کند" % player_label(acting)
+				prompt = "💥 %s گربهٔ انفجاری کشید و خنثی می‌کند" % player_label(acting)
 			_:
 				# Arrow + highlight show whose turn; button names them.
 				prompt = "📱 گوشی را بردار"
@@ -1354,6 +1469,16 @@ func start_game(p_configs: Array, seed_value := 0,
 	_nope_handled_signature = ""
 	_cover_mode = ""
 	_ai_busy = false
+	_drag = {}
+	_browse_id = -1
+	_deck_pull = {}
+	_kitten_reveal = {}
+	_clear_pair_ghost()
+	_clear_pull_card()
+	if _kitten_overlay != null:
+		_kitten_overlay.visible = false
+	if _play_zone != null:
+		_play_zone.visible = false
 	_menu_panel.visible = false
 	_seating_panel.visible = false
 	_game_panel.visible = game_mode != "table"
@@ -1367,7 +1492,9 @@ func start_game(p_configs: Array, seed_value := 0,
 
 
 func _process(delta: float) -> void:
+	_maybe_pickup() # hold-to-pick-up fires even without motion events
 	_animate_fan(delta)
+	_update_play_zone()
 	# Fan browse inertia.
 	if absf(_fan_velocity) > 1.0 and _drag.is_empty():
 		_fan_offset = clampf(_fan_offset + _fan_velocity * delta, -120.0, 120.0)
@@ -1404,6 +1531,13 @@ func _process(delta: float) -> void:
 ## Decide what happens next: cover screen, AI move, Nope bots, result.
 func _drive() -> void:
 	if engine == null:
+		return
+	# Kitten reveal is public and stays until dismissed; bots wait.
+	if not _kitten_reveal.is_empty() \
+			and engine.state.phase != EKGameState.PHASE_GAME_OVER:
+		_refresh()
+		if game_mode == "table" and table_public:
+			_refresh_table()
 		return
 	if engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		viewer_id = -1
@@ -1557,20 +1691,37 @@ func _eligible_humans() -> Array:
 func apply_ui_action(action: Dictionary) -> Dictionary:
 	if engine == null:
 		return {"ok": false, "error": "no_game"}
+	var actor := int(action.get("player_id", -1))
 	var result := engine.apply_action(action)
 	if bool(result.get("ok", false)):
 		_click()
 		selected_ids.clear()
 		_drain_events_to_log()
+		# Bots visibly pull the drawn card back to their seat; the face
+		# is never shown (only their hand count grows).
+		if String(action.get("type", "")) == "draw_card" \
+				and actor >= 0 and not is_human(actor):
+			_animate_bot_draw(actor)
 		if game_mode == "table" and not table_public:
-			# Private action done: phone goes back to the middle. The
-			# reaction window / next prompt happens on the table.
-			table_public = true
-			_picked_up_for = -1
-			viewer_id = -1
-			_game_panel.visible = false
-			_table_panel.visible = true
-			_rebuild_table()
+			# v1.4: no «put the phone in the middle» lock. If the same
+			# player must continue privately (kitten defuse position,
+			# future peek, target choice) the phone stays with them —
+			# the kitten reveal is public on this screen, only the
+			# reinsert position is secret. Otherwise the public table
+			# (everyone's Nope buttons) comes back immediately.
+			var acting_now := engine.acting_player_id()
+			if engine.state.stage != EKGameState.STAGE_NONE \
+					and acting_now == actor and is_human(actor) \
+					and not engine.pending_open():
+				viewer_id = actor
+				_picked_up_for = actor
+			else:
+				table_public = true
+				_picked_up_for = -1
+				viewer_id = -1
+				_game_panel.visible = false
+				_table_panel.visible = true
+				_rebuild_table()
 	else:
 		_status_label.text = "این حرکت ممکن نیست: " + String(result.get("error", ""))
 	_refresh()
@@ -1806,6 +1957,9 @@ func _refresh_piles(view: Dictionary) -> void:
 		_clear_box(_piles_row)
 		var draw_view := EKCardView.new({}, true, Vector2(138, 193))
 		var draw_col := _pile_column("دستهٔ کشیدن", draw_view, "")
+		# v1.4: the deck itself is the draw control (pull toward hand).
+		draw_view.disabled = false
+		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
 		_piles_row.add_child(draw_col)
 		var discard_view := EKCardView.new({}, true, Vector2(138, 193))
 		var discard_col := _pile_column("دورریز", discard_view, "")
@@ -1814,6 +1968,7 @@ func _refresh_piles(view: Dictionary) -> void:
 		info_label.custom_minimum_size = Vector2(150, 0)
 		_piles_row.add_child(info_label)
 		_pile_widgets = {
+			"draw_view": draw_view,
 			"draw_caption": draw_col.get_child(1),
 			"discard_view": discard_view,
 			"discard_caption": discard_col.get_child(1),
@@ -1928,7 +2083,9 @@ func _refresh_hand(view: Dictionary) -> void:
 		var cv = _hand_views.get(cid)
 		if cv == null or not is_instance_valid(cv):
 			cv = EKCardView.new(card, false, _fan_card_size())
-			cv.gui_input.connect(_on_fan_gui_input.bind(card))
+			# Gestures are handled centrally in _input (browse slide must
+			# track the finger across cards, not stick to the first one).
+			cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_hand_views[cid] = cv
 		cv.set_card(card, false)
 		if cv.get_parent() != _hand_box:
@@ -1997,35 +2154,56 @@ func _layout_fan() -> void:
 	var start_x := (width - total) * 0.5 + _fan_offset
 	var base_y := box_h - card_size.y - 6.0
 	var mid := float(n - 1) * 0.5
-	var drag_cid := int(_drag.get("card_id", -1)) if not _drag.is_empty() else -1
-	var insert_idx := -1
-	if drag_cid >= 0 and bool(_drag.get("moved", false)):
-		insert_idx = int(_drag.get("insert_idx", -1))
+	# v1.4 states: browsing enlarges the card under the finger (nothing
+	# attaches); only a picked-up card follows the finger, and while it
+	# is over the hand the neighbours part around its preview slot.
+	# The order itself is committed only on release in the hand area.
+	var picked := not _drag.is_empty() \
+		and String(_drag.get("state", "")) == "picked"
+	var drag_cid := int(_drag.get("card_id", -1)) if picked else -1
+	var orig_idx := int(_drag.get("orig_idx", -1)) if picked else -1
+	var insert_idx := int(_drag.get("insert_idx", -1)) if picked else -1
+	var partner_id := int(_drag.get("partner_id", -1)) if picked else -1
 	for i in n:
 		var cv: EKCardView = cards[i]
 		var cid := int(cv.card.get("id", -1))
 		if cid == drag_cid:
-			continue # dragged card follows the finger (see _process)
-		var x := start_x + spacing * float(i)
-		# Neighbours part around the live reorder slot.
-		if insert_idx >= 0:
-			if i < insert_idx:
-				x -= spacing * 0.42
-			elif i > insert_idx:
-				x += spacing * 0.42
-		var t := (float(i) - mid) / maxf(1.0, mid)
+			continue # picked-up card follows the finger (see _process)
+		var slot := i
+		if insert_idx >= 0 and orig_idx >= 0:
+			slot = i - (1 if i > orig_idx else 0)
+			if slot >= insert_idx:
+				slot += 1 # gap opens at the preview slot
+		var x := start_x + spacing * float(slot)
+		var t := (float(slot) - mid) / maxf(1.0, mid)
 		var selected := cid in selected_ids
-		var pos := Vector2(x, base_y + absf(t) * 20.0
-			- (40.0 if selected else 0.0))
+		var browsing := cid == _browse_id and not picked
+		var partner := cid == partner_id
+		var lift := 0.0
+		var scale_v := Vector2.ONE
+		var z := i
+		if browsing:
+			lift = 52.0
+			scale_v = Vector2(1.20, 1.20)
+			z = 150
+		elif partner:
+			lift = 34.0
+			scale_v = Vector2(1.12, 1.12)
+			z = 140
+		elif selected:
+			lift = 40.0
+			scale_v = Vector2(1.14, 1.14)
+			z = 100
+		var pos := Vector2(x, base_y + absf(t) * 20.0 - lift)
 		cv.size = card_size
 		cv.pivot_offset = Vector2(card_size.x * 0.5, card_size.y)
-		_fan_targets[cid] = {"pos": pos, "rot": t * 11.0,
-			"scale": Vector2(1.14, 1.14) if selected else Vector2.ONE,
-			"z": 100 if selected else i}
+		_fan_targets[cid] = {"pos": pos,
+			"rot": 0.0 if browsing else t * 11.0,
+			"scale": scale_v, "z": z}
 		if cv.position == Vector2.ZERO:
 			cv.position = pos
 			cv.rotation_degrees = t * 11.0
-		cv.z_index = 100 if selected else i
+		cv.z_index = z
 
 
 ## Smooth motion: dragged card eases after the finger with a tilt;
@@ -2034,7 +2212,9 @@ func _animate_fan(delta: float) -> void:
 	if _hand_box == null or not _hand_box.visible:
 		return
 	var k := clampf(delta * 14.0, 0.0, 1.0)
-	var drag_cid := int(_drag.get("card_id", -1)) if not _drag.is_empty() else -1
+	var picked := not _drag.is_empty() \
+		and String(_drag.get("state", "")) == "picked"
+	var drag_cid := int(_drag.get("card_id", -1)) if picked else -1
 	for child in _hand_box.get_children():
 		if not (child is EKCardView):
 			continue
@@ -2045,8 +2225,15 @@ func _animate_fan(delta: float) -> void:
 				clampf(delta * 22.0, 0.0, 1.0))
 			var tilt := clampf(float(_drag.get("tilt", 0.0)), -18.0, 18.0)
 			cv.rotation_degrees = lerpf(cv.rotation_degrees, tilt, k)
-			cv.scale = cv.scale.lerp(Vector2(1.09, 1.09), k)
+			cv.scale = cv.scale.lerp(Vector2(1.18, 1.18), k)
 			cv.z_index = 200
+			# Cat-pair ×2 ghost rides attached behind the picked card.
+			if _pair_ghost != null and is_instance_valid(_pair_ghost):
+				var hand_global := _hand_box.get_global_rect().position
+				_pair_ghost.position = hand_global + cv.position \
+					+ Vector2(34, -26)
+				_pair_ghost.rotation_degrees = cv.rotation_degrees + 7.0
+				_pair_ghost.scale = cv.scale
 		elif _fan_targets.has(cid):
 			var target: Dictionary = _fan_targets[cid]
 			cv.position = cv.position.lerp(target["pos"], k)
@@ -2215,7 +2402,8 @@ func _refresh_actions(view: Dictionary) -> void:
 	var my_turn := viewer_id >= 0 and viewer_id == acting \
 		and is_human(viewer_id) and not engine.pending_open() \
 		and _cover_mode == ""
-	_draw_button.disabled = not (my_turn and stage == EKGameState.STAGE_NONE)
+	if _draw_button != null:
+		_draw_button.disabled = not (my_turn and stage == EKGameState.STAGE_NONE)
 	_play_button.disabled = true
 	_play_button.text = "بازی کن"
 	if not my_turn:
@@ -2248,6 +2436,462 @@ func _selected_pair_move() -> Dictionary:
 	return {}
 
 
+# ------------------------------------------------- v1.4 touch interaction
+## Touch intent model (no centre-phone lock):
+##  - slide over the fan  -> browse: card under finger enlarges, nothing
+##    attaches to the finger;
+##  - hold still HOLD_PICKUP_MS -> pick up: card attaches, neighbours
+##    part around the preview slot, releasing in the hand commits the
+##    reorder slot;
+##  - drag a picked playable card into the centre play zone and release
+##    -> play it (cat pair shows a translucent x2 ghost partner);
+##  - draw by pulling the top deck card toward your hand past
+##    DRAW_PULL_THRESHOLD (release earlier = snap back, short tap also
+##    draws); the drawn face flips privately in your hand only.
+
+func _any_overlay_visible() -> bool:
+	for o in [_cover_overlay, _nope_overlay, _target_overlay,
+			_future_overlay, _defuse_overlay, _result_overlay,
+			_settings_overlay, _kitten_overlay]:
+		if o != null and is_instance_valid(o) and o.visible:
+			return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if engine == null or _game_panel == null or not _game_panel.visible:
+		return
+	if _cover_mode != "" or _any_overlay_visible():
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if mb.pressed:
+			if _can_draw() and _deck_global_rect().grow(14.0) \
+					.has_point(mb.global_position):
+				_deck_press(mb.global_position)
+			elif viewer_id >= 0 and _hand_box.visible:
+				var card := _card_under_finger(mb.global_position)
+				if not card.is_empty():
+					_fan_press(mb.global_position, card)
+		else:
+			if not _deck_pull.is_empty():
+				_deck_release(mb.global_position)
+			elif not _drag.is_empty():
+				_fan_release(mb.global_position)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if not _deck_pull.is_empty():
+			_deck_motion(mm.global_position)
+		elif not _drag.is_empty():
+			_fan_motion(mm.global_position, mm.velocity)
+
+
+func _can_draw() -> bool:
+	return viewer_id >= 0 and viewer_id == engine.acting_player_id() \
+		and is_human(viewer_id) and not engine.pending_open() \
+		and engine.state.stage == EKGameState.STAGE_NONE \
+		and _cover_mode == ""
+
+
+func _card_centre_global(cid: int) -> Vector2:
+	var cv = _hand_views.get(cid)
+	if cv != null and is_instance_valid(cv):
+		return (cv as Control).get_global_rect().get_center()
+	return _hand_box.get_global_rect().get_center()
+
+
+func _card_under_finger(pos: Vector2) -> Dictionary:
+	# Topmost fan card whose rect contains the point (highest z wins);
+	# fall back to nearest centre within the hand band so sliding
+	# between overlapping cards still browses smoothly.
+	var best: Dictionary = {}
+	var best_d := 1e9
+	var nearest: Dictionary = {}
+	var nearest_d := 1e9
+	for cid in _hand_views.keys():
+		var cv = _hand_views[cid]
+		if cv == null or not is_instance_valid(cv) or not cv.visible:
+			continue
+		var rect: Rect2 = (cv as Control).get_global_rect()
+		var d := absf(rect.get_center().x - pos.x)
+		if rect.has_point(pos) and d < best_d:
+			best_d = d
+			best = _card_in_hand(int(cid))
+		if d < nearest_d:
+			nearest_d = d
+			nearest = _card_in_hand(int(cid))
+	if not best.is_empty():
+		return best
+	var hand_rect := _hand_box.get_global_rect()
+	if pos.y >= hand_rect.position.y - 70.0 \
+			and pos.y <= hand_rect.position.y + hand_rect.size.y + 30.0:
+		return nearest
+	return {}
+
+
+func _fan_press(pos: Vector2, card: Dictionary) -> void:
+	if card.is_empty() or viewer_id < 0:
+		return
+	var cid := int(card["id"])
+	_fan_velocity = 0.0
+	_browse_id = cid
+	_drag = {"state": "browse", "card_id": cid, "card": card,
+		"start": pos, "last": pos, "still_pos": pos,
+		"still_since": Time.get_ticks_msec(), "moved": false,
+		"tilt": 0.0, "partner_id": -1}
+	_layout_fan()
+
+
+func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
+	if _drag.is_empty():
+		return
+	_drag["last"] = pos
+	if pos.distance_to(_drag["start"]) > 12.0:
+		_drag["moved"] = true
+	if String(_drag.get("state", "")) == "browse":
+		# Sliding browses: enlarge whatever is under the finger now.
+		var card := _card_under_finger(pos)
+		if not card.is_empty() and int(card["id"]) != int(_drag["card_id"]):
+			_drag["card_id"] = int(card["id"])
+			_drag["card"] = card
+			_browse_id = int(card["id"])
+			_drag["still_pos"] = pos
+			_drag["still_since"] = Time.get_ticks_msec()
+			_layout_fan()
+		elif pos.distance_to(_drag["still_pos"]) > 18.0:
+			_drag["still_pos"] = pos
+			_drag["still_since"] = Time.get_ticks_msec()
+		return
+	# Picked up: card follows the finger; preview slot from finger x.
+	var hand_global := _hand_box.get_global_rect().position
+	var card_size := _fan_card_size()
+	_drag["target_pos"] = pos - hand_global \
+		- Vector2(card_size.x * 0.5, card_size.y * 0.62)
+	_drag["tilt"] = clampf(velocity.x * 0.012, -18.0, 18.0)
+	var order: Array = _hand_order.get(viewer_id, [])
+	if order.size() > 1:
+		var width := _hand_box.size.x
+		if width < 100.0:
+			width = 684.0
+		var spacing := minf(card_size.x * 0.62,
+			(width - card_size.x - 8.0) / float(order.size() - 1))
+		spacing = maxf(spacing, 30.0)
+		var total := card_size.x + spacing * float(order.size() - 1)
+		var start_x := (width - total) * 0.5
+		var local_x := pos.x - hand_global.x
+		_drag["insert_idx"] = clampi(int(round(
+			(local_x - start_x - card_size.x * 0.5) / spacing)),
+			0, order.size() - 1)
+	_layout_fan()
+
+
+func _maybe_pickup() -> void:
+	if _drag.is_empty() or String(_drag.get("state", "")) != "browse":
+		return
+	if Time.get_ticks_msec() - int(_drag.get("still_since", 0)) \
+			< HOLD_PICKUP_MS:
+		return
+	var cid := int(_drag["card_id"])
+	var card: Dictionary = _drag["card"]
+	var order: Array = _hand_order.get(viewer_id, [])
+	_drag["state"] = "picked"
+	_drag["orig_idx"] = order.find(cid)
+	_drag["insert_idx"] = order.find(cid)
+	var cv = _hand_views.get(cid)
+	if cv != null and is_instance_valid(cv):
+		_drag["target_pos"] = (cv as Control).position
+	_browse_id = -1
+	# Cat pair: translucent x2 ghost of the partner rides along.
+	_drag["partner_id"] = -1
+	if String(card.get("name", "")) == "cat_card":
+		for m in engine.legal_moves(viewer_id):
+			if String(m.get("type", "")) == "play_cat_pair" \
+					and (int(m["card_id"]) == cid
+						or int(m["second_card_id"]) == cid):
+				var partner := int(m["second_card_id"]) \
+					if int(m["card_id"]) == cid else int(m["card_id"])
+				_drag["partner_id"] = partner
+				_show_pair_ghost(_card_in_hand(partner))
+				break
+	_click()
+	_layout_fan()
+
+
+func _show_pair_ghost(partner: Dictionary) -> void:
+	_clear_pair_ghost()
+	if partner.is_empty():
+		return
+	_pair_ghost = EKCardView.new(partner, false, _fan_card_size())
+	_pair_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pair_ghost.modulate = Color(1, 1, 1, 0.55)
+	_pair_ghost.z_index = 190
+	_pair_ghost.z_as_relative = false
+	_pair_ghost.pivot_offset = Vector2(_fan_card_size().x * 0.5,
+		_fan_card_size().y)
+	add_child(_pair_ghost)
+
+
+func _clear_pair_ghost() -> void:
+	if _pair_ghost != null and is_instance_valid(_pair_ghost):
+		_pair_ghost.queue_free()
+	_pair_ghost = null
+
+
+func _fan_release(pos: Vector2) -> void:
+	if _drag.is_empty():
+		return
+	var state := String(_drag.get("state", ""))
+	var card: Dictionary = _drag.get("card", {})
+	var cid := int(_drag.get("card_id", -1))
+	var was_moved := bool(_drag.get("moved", false))
+	var insert_idx := int(_drag.get("insert_idx", -1))
+	_drag = {}
+	_browse_id = -1
+	_clear_pair_ghost()
+	if state == "picked":
+		if _play_zone_rect().grow(30.0).has_point(pos) \
+				and _card_playable_now(card):
+			_drag_up_play(card)
+			return
+		# Released over the hand: commit the preview reorder slot.
+		var hand_rect := _hand_box.get_global_rect()
+		if pos.y >= hand_rect.position.y - 90.0 and insert_idx >= 0:
+			var order: Array = _hand_order.get(viewer_id, []).duplicate()
+			var cur := order.find(cid)
+			if cur >= 0 and insert_idx != cur:
+				order.remove_at(cur)
+				order.insert(clampi(insert_idx, 0, order.size()), cid)
+				_hand_order[viewer_id] = order
+				var views: Array = []
+				for id in order:
+					if _hand_views.has(int(id)):
+						views.append(_hand_views[int(id)])
+				for vi in views.size():
+					_hand_box.move_child(views[vi], vi)
+				_click()
+		_layout_fan()
+		return
+	# Browse release: a short tap selects, a slide just ends browsing.
+	if not was_moved and not card.is_empty():
+		_on_card_tapped(card)
+	else:
+		_layout_fan()
+
+
+func _card_playable_now(card: Dictionary) -> bool:
+	if card.is_empty() or viewer_id < 0 \
+			or viewer_id != engine.acting_player_id() \
+			or engine.pending_open():
+		return false
+	if engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		return true
+	if engine.state.stage != EKGameState.STAGE_NONE:
+		return false
+	var legal := _legal_card_ids(viewer_id)
+	if legal["singles"].has(int(card["id"])):
+		return true
+	return String(card.get("name", "")) == "cat_card" \
+		and legal["pair_variants"].has(int(card.get("variant", -1)))
+
+
+func _play_zone_rect() -> Rect2:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(720, 1280)
+	var w := minf(520.0, vp.x - 120.0)
+	return Rect2(Vector2((vp.x - w) * 0.5, vp.y * 0.40),
+		Vector2(w, 185.0))
+
+
+func _update_play_zone() -> void:
+	if _play_zone == null:
+		return
+	var show := not _drag.is_empty() \
+		and String(_drag.get("state", "")) == "picked" \
+		and _card_playable_now(_drag.get("card", {}))
+	_play_zone.visible = show
+	if not show:
+		return
+	var rect := _play_zone_rect()
+	_play_zone.position = rect.position
+	_play_zone.size = rect.size
+	var card: Dictionary = _drag["card"]
+	var inside := rect.grow(30.0).has_point(_drag.get("last", Vector2.ZERO))
+	var text := "🃏 رها کن تا بازی شود"
+	if String(card.get("name", "")) == "cat_card":
+		text = "🐱🐱 جفت گربه ×۲ — رها کن تا بدزدی!"
+	elif engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		text = "🙏 رها کن تا این کارت را بدهی"
+	if _play_zone_label.text != text:
+		_play_zone_label.text = text
+	var col := Color(0.16, 0.62, 0.35, 0.92) if inside \
+		else Color(0.16, 0.40, 0.28, 0.55)
+	_play_zone.add_theme_stylebox_override("panel", _panel_style(col))
+
+
+func _deck_global_rect() -> Rect2:
+	if _pile_widgets.has("draw_view"):
+		var dv = _pile_widgets["draw_view"]
+		if dv != null and is_instance_valid(dv):
+			return (dv as Control).get_global_rect()
+	var vp := get_viewport_rect().size
+	return Rect2(Vector2(vp.x * 0.5 - 69, vp.y * 0.30), Vector2(138, 193))
+
+
+func _deck_press(pos: Vector2) -> void:
+	if not _can_draw():
+		return
+	var rect := _deck_global_rect()
+	_clear_pull_card()
+	_pull_card = EKCardView.new({}, true, rect.size)
+	_pull_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pull_card.z_index = 210
+	_pull_card.z_as_relative = false
+	_pull_card.position = rect.position
+	_pull_card.pivot_offset = rect.size * 0.5
+	add_child(_pull_card)
+	if _pile_widgets.has("draw_view"):
+		(_pile_widgets["draw_view"] as Control).modulate = \
+			Color(1, 1, 1, 0.45)
+	_deck_pull = {"start": pos, "last": pos, "origin": rect.position,
+		"grab_offset": pos - rect.position,
+		"since": Time.get_ticks_msec()}
+
+
+func _deck_motion(pos: Vector2) -> void:
+	if _deck_pull.is_empty():
+		return
+	_deck_pull["last"] = pos
+	if _pull_card != null and is_instance_valid(_pull_card):
+		_pull_card.position = pos - (_deck_pull["grab_offset"] as Vector2)
+		var pulled := pos.y - (_deck_pull["start"] as Vector2).y
+		_pull_card.rotation_degrees = clampf(
+			(pos.x - (_deck_pull["start"] as Vector2).x) * 0.04, -12.0, 12.0)
+		_pull_card.scale = Vector2.ONE * (1.12 if pulled \
+			>= DRAW_PULL_THRESHOLD else 1.0)
+
+
+func _deck_release(pos: Vector2) -> void:
+	if _deck_pull.is_empty():
+		return
+	var start: Vector2 = _deck_pull["start"]
+	var pulled := pos.y - start.y
+	var tapped := pos.distance_to(start) < 14.0 \
+		and Time.get_ticks_msec() - int(_deck_pull["since"]) < 350
+	_deck_pull = {}
+	if _pile_widgets.has("draw_view"):
+		(_pile_widgets["draw_view"] as Control).modulate = Color.WHITE
+	if pulled >= DRAW_PULL_THRESHOLD or tapped:
+		_clear_pull_card()
+		apply_ui_action({"type": "draw_card", "player_id": viewer_id})
+	else:
+		# Released early: the card snaps back onto the deck, no draw.
+		if _pull_card != null and is_instance_valid(_pull_card):
+			var card := _pull_card
+			_pull_card = null
+			var tw := create_tween()
+			tw.tween_property(card, "position",
+				_deck_global_rect().position, 0.18)
+			tw.tween_callback(card.queue_free)
+		_click()
+
+
+func _clear_pull_card() -> void:
+	if _pull_card != null and is_instance_valid(_pull_card):
+		_pull_card.queue_free()
+	_pull_card = null
+
+
+## Private flip: the drawn face is shown only in the drawer's own
+## private view (viewer == drawer), flipping over as it lands in hand.
+func _animate_drawn_flip(card: Dictionary) -> void:
+	if card.is_empty() or not _game_panel.visible:
+		return
+	var rect := _deck_global_rect()
+	var view := EKCardView.new({}, true, rect.size)
+	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	view.z_index = 220
+	view.z_as_relative = false
+	view.position = rect.position
+	view.pivot_offset = rect.size * 0.5
+	add_child(view)
+	var hand_rect := _hand_box.get_global_rect()
+	var dest := Vector2(hand_rect.get_center().x - rect.size.x * 0.5,
+		hand_rect.position.y + 30.0)
+	var dur := 0.05 if fast_mode else 0.45
+	var tw := create_tween()
+	tw.tween_property(view, "position", dest, dur) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(view, "scale:x", 0.05, dur * 0.5)
+	tw.tween_callback(func() -> void: view.set_card(card, false))
+	tw.tween_property(view, "scale:x", 1.15, dur * 0.5)
+	tw.tween_interval(0.05 if fast_mode else 0.35)
+	tw.tween_property(view, "modulate:a", 0.0, 0.2)
+	tw.tween_callback(view.queue_free)
+
+
+## Bots pull the top card back to their seat, face never shown.
+func _animate_bot_draw(pid: int) -> void:
+	var rect := _deck_global_rect()
+	var start := rect.position
+	if game_mode == "table" and table_public:
+		var vp := get_viewport_rect().size
+		start = Vector2(vp.x * 0.5 - 69, vp.y * 0.42)
+	var view := EKCardView.new({}, true, rect.size)
+	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	view.z_index = 215
+	view.z_as_relative = false
+	view.position = start
+	view.pivot_offset = rect.size * 0.5
+	add_child(view)
+	var dest := Vector2(get_viewport_rect().size.x * 0.5 - 69, 60.0)
+	if _seat_positions.has(pid):
+		var frac: Vector2 = _seat_positions[pid]
+		dest = frac * get_viewport_rect().size - rect.size * 0.5
+	var dur := 0.05 if fast_mode else 0.55
+	var tw := create_tween()
+	tw.tween_property(view, "position", dest, dur) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	tw.parallel().tween_property(view, "scale", Vector2(0.55, 0.55), dur)
+	tw.tween_property(view, "modulate:a", 0.0, 0.15)
+	tw.tween_callback(view.queue_free)
+
+
+# ------------------------------------------------------- kitten reveal
+
+func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
+	_kitten_reveal = {"player_id": pid, "card": card}
+	_clear_box(_kitten_box)
+	_kitten_box.add_child(_label("💥 گربهٔ انفجاری!", 38, true))
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var cv := EKCardView.new(card, false, Vector2(190, 266))
+	cv.disabled = true
+	cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(cv)
+	_kitten_box.add_child(row)
+	var has_defuse := engine.state.stage == EKGameState.STAGE_DEFUSE \
+		and engine.acting_player_id() == pid
+	var text := "%s گربهٔ انفجاری کشید!" % player_label(pid)
+	if has_defuse:
+		text += "\n🧯 خنثی دارد؛ جایش را مخفیانه انتخاب می‌کند."
+	elif engine.state.phase != EKGameState.PHASE_GAME_OVER:
+		text += "\n💀 خنثی نداشت و حذف شد!"
+	_kitten_box.add_child(_label(text, 24, true))
+	var ok := _big_button("فهمیدم 👆", Color(0.75, 0.18, 0.18))
+	ok.custom_minimum_size = Vector2(0, 84)
+	ok.pressed.connect(func() -> void:
+		_click()
+		_kitten_reveal = {}
+		_kitten_overlay.visible = false
+		_sig_overlays = ""
+		_refresh()
+		_drive())
+	_kitten_box.add_child(ok)
+	_kitten_overlay.visible = true
+
 # ---------------------------------------------------------------- overlays
 
 func _refresh_overlays(view: Dictionary) -> void:
@@ -2266,7 +2910,7 @@ func _refresh_overlays(view: Dictionary) -> void:
 	# During a Nope window in a multi-human game the phone is shared:
 	# the viewer's fan hand must not sit on top of (or leak through)
 	# the reaction overlay. A sole human keeps their hand visible.
-	var hide_hand := _cover_mode != "" \
+	var hide_hand := _cover_mode != "" or not _kitten_reveal.is_empty() \
 		or (engine.pending_open() and human_count() > 1)
 	if _hand_box != null:
 		_hand_box.visible = not hide_hand
@@ -2561,6 +3205,13 @@ func _drain_events_to_log() -> void:
 	if engine == null:
 		return
 	for event in engine.drain_events():
+		if String(event.get("type", "")) == "kitten_drawn":
+			_show_kitten_reveal(int(event.get("player_id", -1)),
+				event.get("card", {}))
+		elif String(event.get("type", "")) == "card_drawn" \
+				and int(event.get("player_id", -1)) == viewer_id \
+				and viewer_id >= 0 and is_human(viewer_id):
+			_animate_drawn_flip(event.get("card", {}))
 		if event.has("visible_to"):
 			continue
 		var line := _event_line(event)
@@ -2767,6 +3418,85 @@ func run_smoke() -> bool:
 		if _seating_arrow == null or not _seating_arrow.visible:
 			failures.append("seating arrow preview not visible")
 	_seating_panel.visible = false
+	# v1.4 touch intent: browse -> hold pickup -> play zone; deck pull
+	# snap-back vs commit; kitten reveal public, hand hidden under it.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "انسان"},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+	], 20261226, 400)
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	viewer_id = 0
+	var crafted: Array = []
+	var specs := [[EKCard.ATTACK, 0], [EKCard.SKIP, 0], [EKCard.CAT_CARD, 1],
+		[EKCard.CAT_CARD, 1], [EKCard.DEFUSE, 0]]
+	for i in specs.size():
+		crafted.append(EKCard.new(951 + i, String(specs[i][0]),
+			int(specs[i][1])))
+	engine.state.player_by_id(0).hand = crafted
+	_hand_order[0] = [951, 952, 953, 954, 955]
+	_sig_hand = ""
+	_sig_piles = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	for cid in _fan_targets.keys():
+		var cv0 = _hand_views.get(cid)
+		if cv0 != null and is_instance_valid(cv0):
+			cv0.position = _fan_targets[cid]["pos"]
+	_fan_press(_card_centre_global(951), _card_in_hand(951))
+	if _browse_id != 951 or String(_drag.get("state", "")) != "browse":
+		failures.append("v1.4 browse press failed")
+	_fan_motion(_card_centre_global(953), Vector2(300, 0))
+	if _browse_id != 953:
+		failures.append("v1.4 browse slide did not switch card")
+	_maybe_pickup()
+	if String(_drag.get("state", "")) != "browse":
+		failures.append("v1.4 pickup fired before hold elapsed")
+	_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
+	_maybe_pickup()
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.4 hold pickup failed")
+	if int(_drag.get("partner_id", -1)) != 954 or _pair_ghost == null:
+		failures.append("v1.4 cat-pair ghost missing")
+	_fan_motion(_play_zone_rect().get_center(), Vector2(0, -300))
+	_update_play_zone()
+	if not _play_zone.visible:
+		failures.append("v1.4 play zone not shown for cat pair")
+	_fan_release(_hand_box.get_global_rect().get_center())
+	if _pair_ghost != null or not _drag.is_empty():
+		failures.append("v1.4 release did not clear drag/ghost")
+	var pile_before: int = engine.state.draw_pile.size()
+	var deck_c := _deck_global_rect().get_center()
+	_deck_press(deck_c)
+	_deck_motion(deck_c + Vector2(0, 60))
+	_deck_release(deck_c + Vector2(0, 60))
+	if engine.state.draw_pile.size() != pile_before:
+		failures.append("v1.4 short deck pull drew a card (no snap-back)")
+	_deck_press(deck_c)
+	_deck_motion(deck_c + Vector2(0, DRAW_PULL_THRESHOLD + 40.0))
+	_deck_release(deck_c + Vector2(0, DRAW_PULL_THRESHOLD + 40.0))
+	if engine.state.draw_pile.size() != pile_before - 1:
+		failures.append("v1.4 full deck pull did not draw")
+	# Kitten: public reveal, hand hidden, dismiss -> private defuse.
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	viewer_id = 0
+	engine.state.draw_pile.push_front(
+		EKCard.new(960, EKCard.EXPLODING_KITTEN, 0))
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	if _kitten_reveal.is_empty() or not _kitten_overlay.visible:
+		failures.append("v1.4 kitten reveal not shown")
+	_refresh()
+	if _hand_box.visible:
+		failures.append("v1.4 kitten reveal leaves hand visible")
+	_kitten_reveal = {}
+	_kitten_overlay.visible = false
+	_sig_overlays = ""
+	_refresh()
+	if engine.state.stage == EKGameState.STAGE_DEFUSE \
+			and not _defuse_overlay.visible:
+		failures.append("v1.4 defuse overlay not shown after reveal")
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,
