@@ -27,6 +27,7 @@ var path_points: Array[Vector2] = []
 var path_highlight_from := -1 # index into path_points
 var path_highlight_to := -1
 var _phase := 0.0
+const FIXED_ARROW_COUNT := 8 # v1.19 fixed rim positions, never seat-driven
 
 
 func _init() -> void:
@@ -139,38 +140,57 @@ func _draw_chevrons(mid: Vector2, tangent: Vector2, col: Color, scale := 1.0) ->
 		draw_line(a1, tip, col, 13.0 * scale, true)
 		draw_line(tip, a2, col, 13.0 * scale, true)
 
-func _draw() -> void:
-	# v1.18 (Hosein): few subtle chevrons ON the oval table rim —
-	# one single small chevron per seat gap, low opacity, current
-	# segment slightly gold. Never in the centre, never distracting.
-	if path_points.size() < 2:
-		return
-	var n := path_points.size()
-	var centroid := Vector2.ZERO
-	for p in path_points:
-		centroid += p
-	centroid /= float(n)
-	var view := size
-	if view.x < 100.0:
-		view = Vector2(720, 1280)
+## v1.19: fixed rim arrow positions for a viewport. Independent of
+## seat positions/player count, so moving seats never moves arrows
+## and 2-player arrows cannot overlap (fixed 45-degree spacing).
+static func fixed_arrow_positions(view: Vector2) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	var centre := view * 0.5
 	var rx := view.x * 0.455
 	var ry := view.y * 0.465
+	for i in FIXED_ARROW_COUNT:
+		var ang := -PI * 0.5 + float(i) * TAU / float(FIXED_ARROW_COUNT)
+		out.append(centre + Vector2(cos(ang) * rx, sin(ang) * ry))
+	return out
+
+## Direction sign from turn-order polygon (screen coords: positive
+## shoelace = clockwise). Only direction is read from seats; arrow
+## positions stay fixed.
+func turn_direction_sign() -> int:
+	var area := 0.0
+	var n := path_points.size()
 	for i in n:
 		var a := path_points[i]
 		var b := path_points[(i + 1) % n]
-		var mid := a.lerp(b, 0.5)
-		var dir := mid - centroid
-		if dir.length() < 1.0:
-			dir = Vector2.RIGHT
-		var ang := dir.angle()
-		var rim := centroid + Vector2(cos(ang) * rx, sin(ang) * ry)
-		# Tangent along the rim, oriented a -> b.
-		var tangent := Vector2(-sin(ang) * ry, cos(ang) * rx).normalized()
-		if tangent.dot(b - a) < 0.0:
-			tangent = -tangent
-		var lit := i == path_highlight_from and (i + 1) % n == path_highlight_to
-		var col := Color(1.0, 0.80, 0.30, 0.55) if lit \
-			else Color(1, 1, 1, 0.26)
+		area += a.x * b.y - b.x * a.y
+	return 1 if area >= 0.0 else -1
+
+## Sequential blink brightness for fixed arrow i: a soft pulse
+## travels around the rim in turn direction.
+func blink_brightness(i: int) -> float:
+	var travel := fposmod(_phase * 2.0 - float(turn_direction_sign() * i) / float(FIXED_ARROW_COUNT), 1.0)
+	var pulse := pow(maxf(0.0, 1.0 - travel * 3.0), 2.0)
+	return 0.22 + 0.78 * pulse
+
+func _draw() -> void:
+	# v1.19 (Hosein): arrows fixed around table rim, few/subtle,
+	# direction by sequential blinking. Seat movement does not move
+	# them; 2-player fixed spacing prevents overlap.
+	if path_points.size() < 2:
+		return
+	var view := size
+	if view.x < 100.0:
+		view = Vector2(720, 1280)
+	var positions := fixed_arrow_positions(view)
+	var rx := view.x * 0.455
+	var ry := view.y * 0.465
+	var sign := float(turn_direction_sign())
+	for i in positions.size():
+		var rim := positions[i]
+		var ang := -PI * 0.5 + float(i) * TAU / float(FIXED_ARROW_COUNT)
+		var tangent := Vector2(-sin(ang) * ry, cos(ang) * rx).normalized() * sign
+		var bright := blink_brightness(i)
+		var col := Color(1.0, 0.80, 0.30, 0.16 + 0.50 * bright)
 		var normal := Vector2(-tangent.y, tangent.x)
 		var tip := rim + tangent * 13.0
 		var back := rim - tangent * 9.0

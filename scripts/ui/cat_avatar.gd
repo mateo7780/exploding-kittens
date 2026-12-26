@@ -2,6 +2,9 @@ class_name EKCatAvatar
 extends Control
 ## v1.17 elegant brass-framed cat characters, muted/serious:
 ## 0 taco, 1 watermelon, 2 rainbow, 3 potato, 4 beard.
+## v1.19 five more original silhouettes: 5 pirate, 6 astronaut,
+## 7 crown, 8 ninja, 9 wizard. Distinct outline, readable small.
+const AVATAR_COUNT := 10
 
 var character := 0
 var ring_color := Color.WHITE
@@ -30,17 +33,22 @@ func _draw() -> void:
 	if highlighted:
 		draw_circle(c, r + 3.0, Color(1, 0.78, 0.18, 0.45 * alpha))
 	draw_circle(c + Vector2(0, 4), r, Color(0, 0, 0, 0.28 * alpha))
-	var bg: Color = [Color(0.45, 0.26, 0.12), Color(0.10, 0.32, 0.20), Color(0.13, 0.20, 0.30), Color(0.32, 0.22, 0.14), Color(0.28, 0.18, 0.34)][character % 5]
+	var bg: Color = [Color(0.45, 0.26, 0.12), Color(0.10, 0.32, 0.20), Color(0.13, 0.20, 0.30), Color(0.32, 0.22, 0.14), Color(0.28, 0.18, 0.34), Color(0.16, 0.14, 0.18), Color(0.12, 0.24, 0.34), Color(0.36, 0.24, 0.10), Color(0.14, 0.16, 0.20), Color(0.22, 0.16, 0.38)][character % AVATAR_COUNT]
 	bg.a = alpha
 	draw_circle(c, r, bg)
 	# Inner scene disc clipped visually by drawing character inside ring.
 	draw_circle(c, r - 7.0, Color(0.16, 0.11, 0.07, alpha))
-	match character % 5:
+	match character % AVATAR_COUNT:
 		0: _taco(c, r, alpha)
 		1: _melon(c, r, alpha)
 		2: _rainbow(c, r, alpha)
 		3: _potato(c, r, alpha)
 		4: _beard(c, r, alpha)
+		5: _pirate(c, r, alpha)
+		6: _astronaut(c, r, alpha)
+		7: _crown(c, r, alpha)
+		8: _ninja(c, r, alpha)
+		9: _wizard(c, r, alpha)
 	draw_arc(c, r - 2.0, 0, TAU, 64, Color(0.78, 0.62, 0.32, alpha), 7.0 if highlighted else 5.0, true)
 	draw_arc(c, r - 7.0, 0, TAU, 64, Color(ring_color, alpha), 3.0, true)
 	draw_arc(c, r - 8.0, PI * 1.05, PI * 1.55, 24, Color(1, 1, 1, 0.55 * alpha), 4.0, true)
@@ -138,3 +146,92 @@ func _beard(c: Vector2, r: float, alpha: float) -> void:
 	for i in 6:
 		var x := c.x - r*0.42 + float(i)*r*0.17
 		draw_line(Vector2(x,c.y+r*0.22), Vector2(x+r*0.05,c.y+r*0.62), Color(0.25,0.16,0.09,0.6*alpha), 3.0, true)
+
+
+func _base_cat(c: Vector2, r: float, alpha: float, fur: Color) -> void:
+	_ears(c, r, fur, alpha)
+	draw_circle(c, r * 0.66, Color(fur, alpha))
+	draw_circle(c + Vector2(0, r * 0.22), r * 0.38, Color(0.92, 0.84, 0.72, alpha))
+	_face(c, r * 0.9, alpha)
+
+func _pirate(c: Vector2, r: float, alpha: float) -> void:
+	_base_cat(c, r, alpha, Color(0.55, 0.38, 0.24))
+	# Wide dark hat silhouette + brass badge.
+	draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-r*0.78, -r*0.34), c + Vector2(-r*0.42, -r*0.78),
+		c + Vector2(r*0.42, -r*0.78), c + Vector2(r*0.78, -r*0.34),
+		c + Vector2(r*0.48, -r*0.22), c + Vector2(-r*0.48, -r*0.22)]),
+		Color(0.13, 0.10, 0.10, alpha))
+	draw_circle(c + Vector2(0, -r*0.52), r*0.16, Color(0.85, 0.68, 0.30, alpha))
+	draw_circle(c + Vector2(-r*0.05, -r*0.55), r*0.035, Color(0.12,0.08,0.05,alpha))
+	draw_circle(c + Vector2(r*0.05, -r*0.55), r*0.035, Color(0.12,0.08,0.05,alpha))
+	# Eye patch + strap.
+	draw_line(c + Vector2(-r*0.55, -r*0.28), c + Vector2(r*0.45, r*0.02), Color(0.10,0.08,0.07,alpha), 5.0, true)
+	draw_circle(c + Vector2(r*0.28, -r*0.10), r*0.20, Color(0.10,0.08,0.07,alpha))
+	# Gold earring.
+	draw_arc(c + Vector2(-r*0.62, r*0.28), r*0.13, 0, TAU, 24, Color(0.90,0.70,0.28,alpha), 4.0, true)
+
+func _astronaut(c: Vector2, r: float, alpha: float) -> void:
+	_base_cat(c, r, alpha, Color(0.78, 0.62, 0.44))
+	# Glass helmet ring + highlights + side pack silhouette.
+	draw_arc(c, r*0.82, 0, TAU, 64, Color(0.78,0.84,0.88,alpha), 9.0, true)
+	draw_arc(c, r*0.82, PI*1.08, PI*1.48, 24, Color(1,1,1,0.85*alpha), 6.0, true)
+	draw_rect(Rect2(c.x-r*0.88, c.y-r*0.18, r*0.20, r*0.52), Color(0.62,0.66,0.70,alpha))
+	draw_rect(Rect2(c.x+r*0.68, c.y-r*0.18, r*0.20, r*0.52), Color(0.62,0.66,0.70,alpha))
+	draw_circle(c + Vector2(r*0.58, -r*0.58), r*0.09, Color(0.70,0.24,0.20,alpha))
+	draw_line(c + Vector2(r*0.48, -r*0.42), c + Vector2(r*0.58, -r*0.52), Color(0.75,0.78,0.80,alpha), 4.0, true)
+	# Chest lights.
+	for i in 3:
+		draw_circle(c + Vector2(-r*0.22 + float(i)*r*0.22, r*0.62), r*0.07,
+			[Color(0.30,0.65,0.40,alpha), Color(0.85,0.68,0.30,alpha), Color(0.35,0.55,0.80,alpha)][i])
+
+func _crown(c: Vector2, r: float, alpha: float) -> void:
+	_base_cat(c, r, alpha, Color(0.72, 0.52, 0.34))
+	# Tall crown silhouette with gems.
+	draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-r*0.58, -r*0.38), c + Vector2(-r*0.58, -r*0.82),
+		c + Vector2(-r*0.28, -r*0.52), c + Vector2(0, -r*0.92),
+		c + Vector2(r*0.28, -r*0.52), c + Vector2(r*0.58, -r*0.82),
+		c + Vector2(r*0.58, -r*0.38)]), Color(0.82,0.62,0.24,alpha))
+	draw_rect(Rect2(c.x-r*0.58, c.y-r*0.44, r*1.16, r*0.16), Color(0.68,0.48,0.18,alpha))
+	for i in 3:
+		draw_circle(c + Vector2(-r*0.34 + float(i)*r*0.34, -r*0.36), r*0.08,
+			[Color(0.62,0.20,0.24,alpha), Color(0.24,0.48,0.62,alpha), Color(0.28,0.58,0.36,alpha)][i])
+	# Regal cape collar.
+	draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-r*0.62, r*0.78), c + Vector2(-r*0.30, r*0.42),
+		c + Vector2(r*0.30, r*0.42), c + Vector2(r*0.62, r*0.78)]),
+		Color(0.42,0.16,0.22,alpha))
+
+func _ninja(c: Vector2, r: float, alpha: float) -> void:
+	_ears(c, r, Color(0.16,0.17,0.22), alpha)
+	draw_circle(c, r*0.68, Color(0.16,0.17,0.22,alpha))
+	# Pale eye slit only: unmistakable mask silhouette.
+	draw_rect(Rect2(c.x-r*0.58, c.y-r*0.28, r*1.16, r*0.34), Color(0.84,0.70,0.52,alpha))
+	_eyes(c + Vector2(0, r*0.02), r*0.92, alpha)
+	# Headband + tails.
+	draw_rect(Rect2(c.x-r*0.68, c.y-r*0.52, r*1.36, r*0.24), Color(0.55,0.18,0.20,alpha))
+	draw_circle(c + Vector2(0, -r*0.40), r*0.13, Color(0.85,0.80,0.72,alpha))
+	draw_line(c + Vector2(r*0.62, -r*0.42), c + Vector2(r*0.88, -r*0.10), Color(0.55,0.18,0.20,alpha), 8.0, true)
+	draw_line(c + Vector2(r*0.62, -r*0.34), c + Vector2(r*0.82, r*0.08), Color(0.45,0.14,0.16,alpha), 7.0, true)
+	# Small nose/mouth hint below mask.
+	draw_arc(c + Vector2(0, r*0.30), r*0.16, 0.15*PI, 0.85*PI, 16, Color(0.72,0.76,0.82,0.8*alpha), 3.0, true)
+
+func _wizard(c: Vector2, r: float, alpha: float) -> void:
+	_base_cat(c, r, alpha, Color(0.58, 0.50, 0.66))
+	# Tall pointed hat, bent tip, stars.
+	draw_colored_polygon(PackedVector2Array([
+		c + Vector2(-r*0.62, -r*0.30), c + Vector2(-r*0.18, -r*0.72),
+		c + Vector2(r*0.28, -r*1.00), c + Vector2(r*0.18, -r*0.58),
+		c + Vector2(r*0.62, -r*0.30)]), Color(0.26,0.20,0.48,alpha))
+	draw_rect(Rect2(c.x-r*0.74, c.y-r*0.38, r*1.48, r*0.18), Color(0.20,0.15,0.38,alpha))
+	for p in [Vector2(-r*0.18,-r*0.58), Vector2(r*0.12,-r*0.74), Vector2(r*0.02,-r*0.44)]:
+		draw_circle(c + p, r*0.055, Color(0.92,0.78,0.36,alpha))
+	# Silver beard.
+	var pts := PackedVector2Array()
+	for i in 13:
+		var t := float(i) / 12.0
+		pts.append(c + Vector2(lerpf(-r*0.48, r*0.48, t), r*0.30 + sin(t*PI)*r*0.52))
+	pts.append(c + Vector2(r*0.34, r*0.18))
+	pts.append(c + Vector2(-r*0.34, r*0.18))
+	draw_colored_polygon(pts, Color(0.78,0.80,0.86,alpha))

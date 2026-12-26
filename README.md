@@ -367,3 +367,12 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
 - Pass & Play removed entirely: table mode is the only mode, and in
   table setup every seat can be human or a bot (easy/medium/hard).
   Menu has no mode selector; at least one human is enforced.
+
+
+## v1.19 fixed rim arrows + ten avatars
+- Turn arrows fixed at eight positions around table rim; moving seats
+  never moves them, direction shown by sequential blinking, subtle/few.
+  2-player fixed spacing prevents overlap.
+- Five new original avatars (pirate, astronaut, crown, ninja, wizard)
+  added to original five; ten selectable per player pre-game.
+- Dark wood classic, original card images/shape unchanged.

@@ -199,7 +199,7 @@ var _menu_panel: Control
 var _count_option: OptionButton
 var _slots_box: VBoxContainer
 var _slot_kinds: Array[int] = [0, 2, 1, 2, 3] # index into KIND_VALUES
-var _slot_avatars: Array[int] = [0, 1, 2, 3, 4] # v1.18 five cats, tap to cycle
+var _slot_avatars: Array[int] = [0, 1, 2, 3, 4] # v1.19 ten cats, tap to cycle
 var _slot_names: Array[String] = ["بازیکن ۱", "بازیکن ۲", "بازیکن ۳",
 	"بازیکن ۴", "بازیکن ۵"]
 # --- game nodes
@@ -276,24 +276,40 @@ func _ready() -> void:
 	elif _arg_value(args, "--screenshot-seating=") != "":
 		fast_mode = true
 		_show_seating([
-			{"kind": "human", "difficulty": "", "name": "حسین"},
-			{"kind": "human", "difficulty": "", "name": "سارا"},
-			{"kind": "human", "difficulty": "", "name": "علی"},
-			{"kind": "human", "difficulty": "", "name": "مریم"},
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
+			{"kind": "human", "difficulty": "", "name": "سارا", "avatar": 7},
+			{"kind": "human", "difficulty": "", "name": "علی", "avatar": 5},
+			{"kind": "human", "difficulty": "", "name": "مریم", "avatar": 6},
 		])
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-seating="))
 	elif _arg_value(args, "--screenshot-table=") != "":
 		fast_mode = true
-		# v1.18: human turns auto-enter private view, so demo a bot
-		# turn to capture the public table stage.
 		start_game([
-			{"kind": "ai", "difficulty": "medium", "name": "ربات"},
-			{"kind": "human", "difficulty": "", "name": "حسین"},
-			{"kind": "human", "difficulty": "", "name": "سارا"},
+			{"kind": "ai", "difficulty": "medium", "name": "ربات", "avatar": 5},
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 6},
+			{"kind": "human", "difficulty": "", "name": "سارا", "avatar": 7},
 		], 20261225, PENDING_WINDOW_MS, "table", [0, 1, 2])
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-table="))
+	elif _arg_value(args, "--screenshot-table2=") != "":
+		fast_mode = true
+		start_game([
+			{"kind": "ai", "difficulty": "medium", "name": "ربات", "avatar": 8},
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
+		], 20261225, PENDING_WINDOW_MS, "table", [0, 1])
+		await get_tree().create_timer(0.6).timeout
+		await _take_screenshot(_arg_value(args, "--screenshot-table2="))
+	elif _arg_value(args, "--screenshot-table4=") != "":
+		fast_mode = true
+		start_game([
+			{"kind": "ai", "difficulty": "medium", "name": "ربات", "avatar": 5},
+			{"kind": "ai", "difficulty": "easy", "name": "حسین", "avatar": 6},
+			{"kind": "ai", "difficulty": "hard", "name": "سارا", "avatar": 7},
+			{"kind": "ai", "difficulty": "medium", "name": "علی", "avatar": 8},
+		], 20261225, PENDING_WINDOW_MS, "table", [0, 1, 2, 3])
+		await get_tree().create_timer(0.6).timeout
+		await _take_screenshot(_arg_value(args, "--screenshot-table4="))
 	elif _arg_value(args, "--screenshot-fan=") != "":
 		fast_mode = true
 		start_game(_table_demo_configs(), 20261225, PENDING_WINDOW_MS,
@@ -1119,12 +1135,14 @@ func _build_menu() -> void:
 	box.add_child(_label("🐱💥", 72))
 	box.add_child(_label("Exploding Cats", 54, true))
 	box.add_child(_label("گربه‌های انفجاری — بازی کارتی آفلاین", 28, true))
-	var avatar_strip := HBoxContainer.new()
-	avatar_strip.alignment = BoxContainer.ALIGNMENT_CENTER
-	avatar_strip.add_theme_constant_override("separation", 8)
-	for ci in 5:
-		avatar_strip.add_child(EKCatAvatar.new(ci, Vector2(104, 104)))
-	box.add_child(avatar_strip)
+	# v1.19: ten avatars in two rows of five.
+	for row_i in 2:
+		var avatar_strip := HBoxContainer.new()
+		avatar_strip.alignment = BoxContainer.ALIGNMENT_CENTER
+		avatar_strip.add_theme_constant_override("separation", 8)
+		for ci in range(row_i * 5, row_i * 5 + 5):
+			avatar_strip.add_child(EKCatAvatar.new(ci, Vector2(92, 92)))
+		box.add_child(avatar_strip)
 	box.add_child(_label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", 22))
 
 	var count_row := HBoxContainer.new()
@@ -1197,18 +1215,18 @@ func _rebuild_slots() -> void:
 	for i in count:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
-		# v1.18: tap avatar to cycle the five cats (duplicates allowed).
+		# v1.19: tap avatar to cycle ten cats (duplicates allowed).
 		var av_btn := Button.new()
 		av_btn.custom_minimum_size = Vector2(76, 76)
 		av_btn.tooltip_text = "انتخاب آواتار"
-		var av := EKCatAvatar.new(_slot_avatars[i] % 5, Vector2(68, 68))
+		var av := EKCatAvatar.new(_slot_avatars[i] % EKCatAvatar.AVATAR_COUNT, Vector2(68, 68))
 		av.position = Vector2(4, 4)
 		av.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		av_btn.add_child(av)
 		var av_idx := i
 		av_btn.pressed.connect(func() -> void:
 			_click()
-			_slot_avatars[av_idx] = (_slot_avatars[av_idx] + 1) % 5
+			_slot_avatars[av_idx] = (_slot_avatars[av_idx] + 1) % EKCatAvatar.AVATAR_COUNT
 			av.set_state(_slot_avatars[av_idx],
 				EKTableLayout.color_for(av_idx), false))
 		row.add_child(av_btn)
@@ -1238,8 +1256,8 @@ func _rebuild_slots() -> void:
 
 func _avatar_for(pid: int) -> int:
 	if pid >= 0 and pid < configs.size():
-		return int(configs[pid].get("avatar", pid % 5)) % 5
-	return pid % 5
+		return int(configs[pid].get("avatar", pid % EKCatAvatar.AVATAR_COUNT)) % EKCatAvatar.AVATAR_COUNT
+	return pid % EKCatAvatar.AVATAR_COUNT
 
 
 func _menu_configs() -> Array:
@@ -1251,7 +1269,7 @@ func _menu_configs() -> Array:
 		if nm == "":
 			nm = "بازیکن " + fa_num(i + 1)
 		out.append({"kind": kv["kind"], "difficulty": kv["difficulty"],
-			"name": nm, "avatar": _slot_avatars[i] % 5})
+			"name": nm, "avatar": _slot_avatars[i] % EKCatAvatar.AVATAR_COUNT})
 	return out
 
 
@@ -3289,7 +3307,7 @@ func _refresh_players(view: Dictionary) -> void:
 			var name_l := _label("", 20, true)
 			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			vb.add_child(name_l)
-			var avatar := EKCatAvatar.new(int(pv["id"]) % 5, Vector2(60, 60))
+			var avatar := EKCatAvatar.new(_avatar_for(int(pv["id"])), Vector2(60, 60))
 			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			vb.add_child(avatar)
 			var label := _label("", 19, true)
@@ -6576,7 +6594,7 @@ func run_smoke() -> bool:
 		failures.append("v1.18 avatar picker missing/small")
 	else:
 		av_btn.pressed.emit()
-		if _slot_avatars[0] != (av_before + 1) % 5:
+		if _slot_avatars[0] != (av_before + 1) % EKCatAvatar.AVATAR_COUNT:
 			failures.append("v1.18 avatar tap did not cycle")
 		if int(_menu_configs()[0].get("avatar", -1)) != _slot_avatars[0]:
 			failures.append("v1.18 avatar not in configs")
@@ -6784,6 +6802,30 @@ func run_smoke() -> bool:
 		if _defuse_phase != "position":
 			failures.append("v1.15 defuse drop on discard failed")
 	fast_mode = true
+	# --- v1.19 fixed rim arrows + ten avatars.
+	if EKCatAvatar.AVATAR_COUNT != 10:
+		failures.append("v1.19 avatar count not 10")
+	var fixed_a := EKTurnArrow.fixed_arrow_positions(Vector2(720, 1280))
+	var fixed_b := EKTurnArrow.fixed_arrow_positions(Vector2(720, 1280))
+	if fixed_a.size() != EKTurnArrow.FIXED_ARROW_COUNT or fixed_a != fixed_b:
+		failures.append("v1.19 fixed arrow positions unstable")
+	var min_gap := 99999.0
+	for i in fixed_a.size():
+		for j in range(i + 1, fixed_a.size()):
+			min_gap = minf(min_gap, fixed_a[i].distance_to(fixed_a[j]))
+	if min_gap < 120.0:
+		failures.append("v1.19 fixed arrows overlap/too close: %f" % min_gap)
+	# Seat movement must not move fixed arrows: positions depend
+	# only on viewport, verified above; blink travels sequentially.
+	var probe := EKTurnArrow.new()
+	add_child(probe)
+	probe.set_path([Vector2(360, 120), Vector2(360, 1160)], 0, 1)
+	probe._phase = 0.0
+	var blink0 := probe.blink_brightness(0)
+	var blink_far := probe.blink_brightness(4)
+	if blink0 <= blink_far:
+		failures.append("v1.19 blink pulse not sequential")
+	probe.queue_free()
 	# --- v1.16 official style + overlay watchdog.
 	if get_node_or_null("party_background") == null:
 		failures.append("v1.16 party wood background missing")
