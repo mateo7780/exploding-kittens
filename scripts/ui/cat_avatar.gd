@@ -1,6 +1,6 @@
 class_name EKCatAvatar
 extends Control
-## v1.16 original-inspired funny cat characters:
+## v1.17 elegant brass-framed cat characters, muted/serious:
 ## 0 taco, 1 watermelon, 2 rainbow, 3 potato, 4 beard.
 
 var character := 0
@@ -30,18 +30,19 @@ func _draw() -> void:
 	if highlighted:
 		draw_circle(c, r + 3.0, Color(1, 0.78, 0.18, 0.45 * alpha))
 	draw_circle(c + Vector2(0, 4), r, Color(0, 0, 0, 0.28 * alpha))
-	var bg: Color = [Color(0.98, 0.62, 0.16), Color(0.16, 0.62, 0.34), Color(0.20, 0.55, 0.95), Color(0.55, 0.34, 0.18), Color(0.48, 0.25, 0.72)][character % 5]
+	var bg: Color = [Color(0.45, 0.26, 0.12), Color(0.10, 0.32, 0.20), Color(0.13, 0.20, 0.30), Color(0.32, 0.22, 0.14), Color(0.28, 0.18, 0.34)][character % 5]
 	bg.a = alpha
 	draw_circle(c, r, bg)
 	# Inner scene disc clipped visually by drawing character inside ring.
-	draw_circle(c, r - 7.0, Color(1, 0.93, 0.78, alpha))
+	draw_circle(c, r - 7.0, Color(0.16, 0.11, 0.07, alpha))
 	match character % 5:
 		0: _taco(c, r, alpha)
 		1: _melon(c, r, alpha)
 		2: _rainbow(c, r, alpha)
 		3: _potato(c, r, alpha)
 		4: _beard(c, r, alpha)
-	draw_arc(c, r - 2.0, 0, TAU, 64, Color(ring_color, alpha), 6.0 if highlighted else 4.0, true)
+	draw_arc(c, r - 2.0, 0, TAU, 64, Color(0.78, 0.62, 0.32, alpha), 7.0 if highlighted else 5.0, true)
+	draw_arc(c, r - 7.0, 0, TAU, 64, Color(ring_color, alpha), 3.0, true)
 	draw_arc(c, r - 8.0, PI * 1.05, PI * 1.55, 24, Color(1, 1, 1, 0.55 * alpha), 4.0, true)
 
 func _eyes(c: Vector2, r: float, alpha: float, sleepy := false) -> void:
@@ -71,23 +72,23 @@ func _ears(c: Vector2, r: float, col: Color, alpha: float) -> void:
 		draw_colored_polygon(PackedVector2Array([base+Vector2(-r*0.10,r*0.08), base+Vector2(s*r*0.03,-r*0.18), base+Vector2(r*0.12,r*0.06)]), Color(1,0.62,0.68,alpha))
 
 func _taco(c: Vector2, r: float, alpha: float) -> void:
-	_ears(c, r, Color(0.98,0.62,0.16), alpha)
+	_ears(c, r, Color(0.72,0.45,0.20), alpha)
 	# Taco shell arc + lettuce/tomato.
-	draw_circle(c + Vector2(0, r*0.10), r*0.66, Color(0.98,0.72,0.25,alpha))
-	draw_rect(Rect2(c.x-r*0.66, c.y-r*0.56, r*1.32, r*0.66), Color(1,0.93,0.78,alpha))
+	draw_circle(c + Vector2(0, r*0.10), r*0.66, Color(0.78,0.55,0.28,alpha))
+	draw_rect(Rect2(c.x-r*0.66, c.y-r*0.56, r*1.32, r*0.66), Color(0.88,0.78,0.60,alpha))
 	for i in 7:
 		var x := c.x - r*0.55 + float(i)*r*0.18
-		draw_circle(Vector2(x, c.y-r*0.08 + (r*0.05 if i%2 else 0.0)), r*0.14, Color(0.35,0.85,0.30,alpha))
+		draw_circle(Vector2(x, c.y-r*0.08 + (r*0.05 if i%2 else 0.0)), r*0.14, Color(0.30,0.55,0.28,alpha))
 	for i in 4:
-		draw_circle(c + Vector2(-r*0.42+float(i)*r*0.28, r*0.02), r*0.09, Color(0.95,0.20,0.16,alpha))
-	draw_circle(c + Vector2(0,r*0.28), r*0.48, Color(1,0.78,0.42,alpha))
+		draw_circle(c + Vector2(-r*0.42+float(i)*r*0.28, r*0.02), r*0.09, Color(0.65,0.20,0.16,alpha))
+	draw_circle(c + Vector2(0,r*0.28), r*0.48, Color(0.82,0.62,0.38,alpha))
 	_face(c + Vector2(0,r*0.18), r*0.82, alpha)
 	draw_arc(c+Vector2(0,r*0.10), r*0.66, 0, PI, 40, Color(0.75,0.42,0.10,alpha), 5.0, true)
 
 func _melon(c: Vector2, r: float, alpha: float) -> void:
 	_ears(c, r, Color(0.16,0.62,0.34), alpha)
-	draw_circle(c, r*0.68, Color(0.16,0.62,0.34,alpha))
-	draw_circle(c, r*0.58, Color(0.98,0.42,0.55,alpha))
+	draw_circle(c, r*0.68, Color(0.14,0.42,0.26,alpha))
+	draw_circle(c, r*0.58, Color(0.72,0.38,0.42,alpha))
 	for i in 9:
 		var a := float(i) * TAU / 9.0
 		var p := c + Vector2(cos(a), sin(a)) * r * 0.43
@@ -96,9 +97,9 @@ func _melon(c: Vector2, r: float, alpha: float) -> void:
 
 func _rainbow(c: Vector2, r: float, alpha: float) -> void:
 	_ears(c, r, Color(0.96,0.96,0.98), alpha)
-	draw_circle(c, r*0.66, Color(0.98,0.98,1,alpha))
+	draw_circle(c, r*0.66, Color(0.86,0.86,0.88,alpha))
 	_face(c + Vector2(0,-r*0.08), r*0.9, alpha)
-	var cols := [Color(0.95,0.2,0.2), Color(1,0.55,0.1), Color(1,0.85,0.15), Color(0.25,0.85,0.35), Color(0.2,0.55,1), Color(0.65,0.3,0.95)]
+	var cols := [Color(0.62,0.22,0.18), Color(0.72,0.45,0.20), Color(0.78,0.62,0.28), Color(0.25,0.50,0.32), Color(0.28,0.42,0.58), Color(0.45,0.32,0.55)]
 	for i in cols.size():
 		var col: Color = cols[i]
 		col.a = alpha
@@ -110,19 +111,19 @@ func _rainbow(c: Vector2, r: float, alpha: float) -> void:
 
 func _potato(c: Vector2, r: float, alpha: float) -> void:
 	_ears(c, r, Color(0.62,0.42,0.24), alpha)
-	draw_circle(c, r*0.68, Color(0.72,0.50,0.30,alpha))
+	draw_circle(c, r*0.68, Color(0.60,0.44,0.28,alpha))
 	for i in 14:
 		var a := float(i)*2.4
 		var p := c + Vector2(cos(a), sin(a))*r*(0.35+0.025*float(i%5))
 		draw_circle(p, r*0.055, Color(0.48,0.30,0.16,0.65*alpha))
 	# Sprout.
 	draw_line(c+Vector2(0,-r*0.62), c+Vector2(r*0.08,-r*0.82), Color(0.25,0.65,0.25,alpha), 4.0, true)
-	draw_circle(c+Vector2(r*0.20,-r*0.82), r*0.14, Color(0.35,0.85,0.35,alpha))
+	draw_circle(c+Vector2(r*0.20,-r*0.82), r*0.14, Color(0.30,0.55,0.30,alpha))
 	_face(c, r*0.9, alpha, true)
 
 func _beard(c: Vector2, r: float, alpha: float) -> void:
 	_ears(c, r, Color(0.45,0.45,0.52), alpha)
-	draw_circle(c+Vector2(0,-r*0.08), r*0.62, Color(0.82,0.82,0.86,alpha))
+	draw_circle(c+Vector2(0,-r*0.08), r*0.62, Color(0.72,0.72,0.76,alpha))
 	_face(c+Vector2(0,-r*0.16), r*0.88, alpha)
 	# Big proud beard.
 	var pts := PackedVector2Array()
@@ -133,7 +134,7 @@ func _beard(c: Vector2, r: float, alpha: float) -> void:
 		pts.append(Vector2(c.x+x, y))
 	pts.append(c+Vector2(r*0.45,r*0.05))
 	pts.append(c+Vector2(-r*0.45,r*0.05))
-	draw_colored_polygon(pts, Color(0.42,0.28,0.16,alpha))
+	draw_colored_polygon(pts, Color(0.36,0.25,0.15,alpha))
 	for i in 6:
 		var x := c.x - r*0.42 + float(i)*r*0.17
 		draw_line(Vector2(x,c.y+r*0.22), Vector2(x+r*0.05,c.y+r*0.62), Color(0.25,0.16,0.09,0.6*alpha), 3.0, true)

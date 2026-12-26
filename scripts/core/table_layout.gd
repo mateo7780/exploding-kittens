@@ -11,11 +11,11 @@ extends RefCounted
 
 const AVATARS := ["🐱", "🦊", "🐼", "🦁", "🐸"]
 const COLORS := [
-	Color(0.85, 0.30, 0.25), # red
-	Color(0.20, 0.55, 0.90), # blue
-	Color(0.25, 0.70, 0.40), # green
-	Color(0.95, 0.65, 0.15), # orange
-	Color(0.65, 0.35, 0.85), # purple
+	Color(0.62, 0.22, 0.18), # burgundy
+	Color(0.25, 0.42, 0.62), # slate blue
+	Color(0.22, 0.50, 0.34), # deep green
+	Color(0.78, 0.55, 0.22), # brass amber
+	Color(0.45, 0.32, 0.55), # muted violet
 ]
 
 

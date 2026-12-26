@@ -104,15 +104,15 @@ const CARD_SIZE := Vector2(196, 274)
 const PILE_SIZE := CARD_SIZE
 # v1.15 senior-design palette: deep felt, warm cream type, one gold
 # accent, restrained red only for danger. Every surface uses these.
-const C_FELT := Color(0.48, 0.25, 0.11)
-const C_FELT_LIT := Color(0.72, 0.42, 0.20)
-const C_SURFACE := Color(0.32, 0.16, 0.08, 0.96)
-const C_SURFACE_2 := Color(0.45, 0.22, 0.10, 0.96)
-const C_CREAM := Color(0.98, 0.95, 0.88)
+const C_FELT := Color(0.045, 0.23, 0.16)
+const C_FELT_LIT := Color(0.08, 0.32, 0.22)
+const C_SURFACE := Color(0.09, 0.06, 0.04, 0.96)
+const C_SURFACE_2 := Color(0.16, 0.10, 0.06, 0.96)
+const C_CREAM := Color(0.94, 0.89, 0.78)
 const C_MUTED := Color(0.98, 0.95, 0.88, 0.68)
-const C_GOLD := Color(0.96, 0.78, 0.36)
-const C_RED := Color(0.92, 0.14, 0.14)
-const C_TEAL := Color(0.16, 0.62, 0.52)
+const C_GOLD := Color(0.78, 0.62, 0.32)
+const C_RED := Color(0.55, 0.10, 0.10)
+const C_TEAL := Color(0.10, 0.38, 0.30)
 var _draw_anim_from := Vector2.INF # v1.11: where the pulled card was released
 var _last_draw_anim := {} # {from, to} of the last drawn-card flight (smoke)
 var _draw_reveal_active := false # v1.5: drawn card shown privately before pass cover
@@ -765,9 +765,9 @@ func _big_button(text: String, color := C_RED) -> Button:
 		sb.bg_color = color if state != "disabled" else Color(0.3, 0.3, 0.35)
 		if state == "pressed":
 			sb.bg_color = color.darkened(0.25)
-		sb.set_corner_radius_all(24)
-		sb.set_border_width_all(3)
-		sb.border_color = Color(1, 1, 1, 0.92)
+		sb.set_corner_radius_all(14)
+		sb.set_border_width_all(2)
+		sb.border_color = Color(0.78, 0.62, 0.32, 0.95)
 		sb.shadow_color = Color(0, 0, 0, 0.35)
 		sb.shadow_size = 6
 		sb.shadow_offset = Vector2(0, 3)
@@ -782,7 +782,9 @@ func _big_button(text: String, color := C_RED) -> Button:
 func _panel_style(color: Color) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
-	sb.set_corner_radius_all(24)
+	sb.set_corner_radius_all(16)
+	sb.set_border_width_all(2)
+	sb.border_color = Color(0.72, 0.55, 0.28, 0.75)
 	sb.set_content_margin_all(18)
 	return sb
 
@@ -790,7 +792,7 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 # ---------------------------------------------------------------- build UI
 
 func _build_ui() -> void:
-	# v1.16 official-style warm wooden party table.
+	# v1.17 dark-wood classic leather/felt table.
 	var bg := EKPartyBackground.new()
 	bg.name = "party_background"
 	_full_rect(bg)
@@ -1310,7 +1312,7 @@ func _build_game() -> void:
 	# Favor give-card banner: sits above the hand, does not block card taps.
 	_give_banner = PanelContainer.new()
 	_give_banner.add_theme_stylebox_override("panel",
-		_panel_style(Color(0.45, 0.25, 0.65, 0.96)))
+		_panel_style(Color(0.20, 0.13, 0.07, 0.96)))
 	_give_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_give_banner.offset_left = -320
 	_give_banner.offset_right = 320
@@ -1668,10 +1670,10 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var rsb := StyleBoxFlat.new()
-	rsb.bg_color = Color(0.92, 0.14, 0.14)
+	rsb.bg_color = Color(0.42, 0.09, 0.09)
 	rsb.set_corner_radius_all(10)
 	rsb.set_border_width_all(2)
-	rsb.border_color = Color(1, 1, 1, 0.9)
+	rsb.border_color = Color(0.78, 0.62, 0.32, 0.95)
 	rsb.content_margin_left = 18
 	rsb.content_margin_right = 18
 	rsb.content_margin_top = 2
@@ -1680,7 +1682,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	ribbon.add_child(info)
 	box.add_child(ribbon)
 	if in_game:
-		var nope := _big_button("🚫 نه!", Color(0.92, 0.10, 0.16))
+		var nope := _big_button("🚫 نه!", Color(0.55, 0.10, 0.10))
 		nope.custom_minimum_size = Vector2(132, 52)
 		nope.add_theme_font_size_override("font_size", 26)
 		for state_name in ["normal", "hover", "pressed", "disabled"]:
@@ -3241,10 +3243,10 @@ func _refresh_players(view: Dictionary) -> void:
 			ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var rsb := StyleBoxFlat.new()
-			rsb.bg_color = Color(0.92, 0.14, 0.14)
+			rsb.bg_color = Color(0.42, 0.09, 0.09)
 			rsb.set_corner_radius_all(9)
 			rsb.set_border_width_all(2)
-			rsb.border_color = Color(1,1,1,0.9)
+			rsb.border_color = Color(0.78, 0.62, 0.32, 0.95)
 			rsb.content_margin_left = 14
 			rsb.content_margin_right = 14
 			ribbon.add_theme_stylebox_override("panel", rsb)
@@ -5220,7 +5222,7 @@ func _build_nope() -> void:
 		if not is_human(pid):
 			continue
 		var b := _big_button("🚫 نه! — %s" % player_label(pid),
-			Color(0.75, 0.10, 0.35))
+			Color(0.45, 0.12, 0.16))
 		# Always looks active; secret check on press, bluff = same press
 		# animation and no effect. No early close: fixed window always.
 		var who := pid
@@ -5315,7 +5317,7 @@ func _build_defuse(view: Dictionary) -> void:
 			slider.value = value)
 		presets.add_child(b)
 	_defuse_box.add_child(presets)
-	var confirm := _big_button("🧯 خنثی کن و برگردان", Color(0.16, 0.62, 0.35))
+	var confirm := _big_button("🧯 خنثی کن و برگردان", Color(0.10, 0.38, 0.26))
 	confirm.custom_minimum_size = Vector2(0, 84)
 	confirm.pressed.connect(func() -> void:
 		apply_ui_action({"type": "defuse", "player_id": acting,
