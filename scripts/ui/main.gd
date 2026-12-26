@@ -15,9 +15,10 @@ extends Control
 ## regardless of who holds a Nope, and it never closes early — that is
 ## what stops the window itself leaking who has a Nope.
 const PENDING_WINDOW_MS := 4000
-## v1.4 touch intent: sliding over the fan only browses (card enlarges,
-## nothing attaches); holding still this long picks the card up.
-const HOLD_PICKUP_MS := 300
+## v1.5 touch intent (Hosein): NO hold timer. Pulling a card up this
+## far picks it up instantly; then sideways drag reorders it.
+## Sideways slides before pickup only browse/enlarge.
+const PICKUP_PULL_PX := 30.0
 ## v1.4 draw-by-pulling: the deck card must be pulled at least this far
 ## toward the player's own seat/hand (down, in the private view) and
 ## released there to commit the draw; releasing earlier snaps it back.
@@ -264,8 +265,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"pickup":
 			var p := _card_centre_global(902)
 			_fan_press(p, _card_in_hand(902))
-			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
-			_maybe_pickup()
+			_fan_motion(p + Vector2(0, -60), Vector2(0, -300)) # pull up = pickup
 			_fan_motion(Vector2(hand_global.position.x
 				+ hand_global.size.x * 0.72,
 				hand_global.position.y + hand_global.size.y * 0.55),
@@ -273,15 +273,13 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"playzone":
 			var p := _card_centre_global(901)
 			_fan_press(p, _card_in_hand(901))
-			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
-			_maybe_pickup()
+			_fan_motion(p + Vector2(0, -60), Vector2(0, -300)) # pull up = pickup
 			var zone := _play_zone_rect()
 			_fan_motion(zone.get_center() + Vector2(0, 90), Vector2(0, -300))
 		"catpair":
 			var p := _card_centre_global(903)
 			_fan_press(p, _card_in_hand(903))
-			_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
-			_maybe_pickup()
+			_fan_motion(p + Vector2(0, -60), Vector2(0, -300)) # pull up = pickup
 			var zone := _play_zone_rect()
 			_fan_motion(Vector2(zone.get_center().x,
 				zone.position.y + zone.size.y + 150.0), Vector2(0, -300))
@@ -1502,7 +1500,6 @@ func start_game(p_configs: Array, seed_value := 0,
 
 
 func _process(delta: float) -> void:
-	_maybe_pickup() # hold-to-pick-up fires even without motion events
 	_animate_fan(delta)
 	_update_play_zone()
 	# Fan browse inertia.
@@ -2456,9 +2453,9 @@ func _selected_pair_move() -> Dictionary:
 ## Touch intent model (no centre-phone lock):
 ##  - slide over the fan  -> browse: card under finger enlarges, nothing
 ##    attaches to the finger;
-##  - hold still HOLD_PICKUP_MS -> pick up: card attaches, neighbours
-##    part around the preview slot, releasing in the hand commits the
-##    reorder slot;
+##  - pull up, NO timer -> pick up instantly:
+##    card attaches, neighbours part around the preview slot, sideways
+##    drag reorders, releasing in the hand commits the slot;
 ##  - drag a picked playable card into the centre play zone and release
 ##    -> play it (cat pair shows a translucent x2 ghost partner);
 ##  - draw by pulling the top deck card toward your hand past
@@ -2567,19 +2564,25 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	if pos.distance_to(_drag["start"]) > 12.0:
 		_drag["moved"] = true
 	if String(_drag.get("state", "")) == "browse":
-		# Sliding browses: enlarge whatever is under the finger now.
-		var card := _card_under_finger(pos)
-		if not card.is_empty() and int(card["id"]) != int(_drag["card_id"]):
-			_drag["card_id"] = int(card["id"])
-			_drag["card"] = card
-			_browse_id = int(card["id"])
-			_drag["still_pos"] = pos
-			_drag["still_since"] = Time.get_ticks_msec()
-			_layout_fan()
-		elif pos.distance_to(_drag["still_pos"]) > 18.0:
-			_drag["still_pos"] = pos
-			_drag["still_since"] = Time.get_ticks_msec()
-		return
+		# v1.5 no-timer pickup: pull up and the card attaches
+		# immediately, no holding still; sideways then reorders.
+		var delta: Vector2 = pos - (_drag["start"] as Vector2)
+		if delta.y <= -PICKUP_PULL_PX:
+			_pickup_card()
+		else:
+			# Sliding browses: enlarge whatever is under the finger now.
+			var card := _card_under_finger(pos)
+			if not card.is_empty() and int(card["id"]) != int(_drag["card_id"]):
+				_drag["card_id"] = int(card["id"])
+				_drag["card"] = card
+				_browse_id = int(card["id"])
+				_drag["still_pos"] = pos
+				_drag["still_since"] = Time.get_ticks_msec()
+				_layout_fan()
+			elif pos.distance_to(_drag["still_pos"]) > 18.0:
+				_drag["still_pos"] = pos
+				_drag["still_since"] = Time.get_ticks_msec()
+			return
 	# Picked up: card follows the finger; preview slot from finger x.
 	var hand_global := _hand_box.get_global_rect().position
 	var card_size := _fan_card_size()
@@ -2603,11 +2606,8 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	_layout_fan()
 
 
-func _maybe_pickup() -> void:
+func _pickup_card() -> void:
 	if _drag.is_empty() or String(_drag.get("state", "")) != "browse":
-		return
-	if Time.get_ticks_msec() - int(_drag.get("still_since", 0)) \
-			< HOLD_PICKUP_MS:
 		return
 	var cid := int(_drag["card_id"])
 	var card: Dictionary = _drag["card"]
@@ -2739,7 +2739,10 @@ func _update_play_zone() -> void:
 	var show := not _drag.is_empty() \
 		and String(_drag.get("state", "")) == "picked" \
 		and _card_playable_now(_drag.get("card", {}))
-	_play_zone.visible = show
+	# v1.5 UX review: the big centre panel overlapped piles/log and
+	# read as clutter; the discard pile itself is the drop target and
+	# highlights instead. Play-zone rect still accepts drops.
+	_play_zone.visible = false
 	if _pile_widgets.has("discard_view"):
 		var dv = _pile_widgets["discard_view"]
 		if dv != null and is_instance_valid(dv):
@@ -3506,19 +3509,19 @@ func run_smoke() -> bool:
 	_fan_motion(_card_centre_global(953), Vector2(300, 0))
 	if _browse_id != 953:
 		failures.append("v1.4 browse slide did not switch card")
-	_maybe_pickup()
+	await get_tree().create_timer(0.45).timeout
 	if String(_drag.get("state", "")) != "browse":
-		failures.append("v1.4 pickup fired before hold elapsed")
-	_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
-	_maybe_pickup()
+		failures.append("v1.5 pickup fired on hold timer (must be none)")
+	_fan_motion(_card_centre_global(953) + Vector2(0, -60),
+		Vector2(0, -300))
 	if String(_drag.get("state", "")) != "picked":
-		failures.append("v1.4 hold pickup failed")
+		failures.append("v1.5 pull-up pickup failed")
 	if int(_drag.get("partner_id", -1)) != 954 or _pair_ghost == null:
 		failures.append("v1.4 cat-pair ghost missing")
 	_fan_motion(_play_zone_rect().get_center(), Vector2(0, -300))
 	_update_play_zone()
-	if not _play_zone.visible:
-		failures.append("v1.4 play zone not shown for cat pair")
+	if _play_zone.visible:
+		failures.append("v1.5 clutter play-zone panel still shown")
 	_fan_release(_hand_box.get_global_rect().get_center())
 	if _pair_ghost != null or not _drag.is_empty():
 		failures.append("v1.4 release did not clear drag/ghost")
@@ -3604,8 +3607,8 @@ func run_smoke() -> bool:
 		if cv1 != null and is_instance_valid(cv1):
 			cv1.position = _fan_targets[cid]["pos"]
 	_fan_press(_card_centre_global(971), _card_in_hand(971))
-	_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
-	_maybe_pickup()
+	_fan_motion(_card_centre_global(971) + Vector2(0, -60),
+		Vector2(0, -300))
 	if String(_drag.get("state", "")) != "picked":
 		failures.append("v1.5 pickup failed for discard-drop test")
 	var discard_before: int = engine.state.discard_pile.size()
