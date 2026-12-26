@@ -81,7 +81,7 @@ func _refresh_face() -> void:
 		tex = EKCardCatalog.texture_for(card)
 		_strip.text = EKCardCatalog.fa_name(card)
 	else:
-		_strip.text = "خالی"
+		_strip.text = "" # v1.18 clean empty slot, caption below names it
 	_tex_rect.texture = tex
 	_tex_rect.visible = tex != null
 	_fallback_box.visible = tex == null
@@ -99,8 +99,8 @@ func _refresh_face() -> void:
 			icon.text = "🐱"
 			en.text = "Exploding Cats"
 		elif card.is_empty():
-			icon.text = "—"
-			en.text = "Empty"
+			icon.text = ""
+			en.text = ""
 		else:
 			var info := EKCardCatalog.info(String(card.get("name", "")))
 			icon.text = String(info["icon"])
@@ -111,7 +111,7 @@ func _refresh_face() -> void:
 
 
 func _refresh_style() -> void:
-	var base := Color(0.16, 0.16, 0.22)
+	var base := Color(0.05, 0.13, 0.09, 0.38) # v1.18 empty slot: felt-dark, brass edge
 	if face_down:
 		base = Color(0.55, 0.12, 0.12)
 	elif not card.is_empty():

@@ -140,40 +140,39 @@ func _draw_chevrons(mid: Vector2, tangent: Vector2, col: Color, scale := 1.0) ->
 		draw_line(tip, a2, col, 13.0 * scale, true)
 
 func _draw() -> void:
-	if path_points.size() >= 2:
-		var n := path_points.size()
-		for i in n:
-			var a := path_points[i]
-			var b := path_points[(i + 1) % n]
-			if a.distance_to(b) < 70.0:
-				continue
-			var tangent := (b - a).normalized()
-			var mid := a.lerp(b, 0.5)
-			# Bow midpoint slightly outward from centroid.
-			var centroid := Vector2.ZERO
-			for p in path_points:
-				centroid += p
-			centroid /= float(n)
-			var out := (mid - centroid)
-			if out.length() > 1.0:
-				mid += out.normalized() * 18.0
-			var lit := i == path_highlight_from and (i + 1) % n == path_highlight_to
-			if lit:
-				draw_circle(mid, 34.0, Color(1, 0.78, 0.18, 0.22 + 0.08 * sin(_phase * TAU)))
-			_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16) if lit else Color(1,1,1,0.92), 1.15 if lit else 0.95)
+	# v1.18 (Hosein): few subtle chevrons ON the oval table rim —
+	# one single small chevron per seat gap, low opacity, current
+	# segment slightly gold. Never in the centre, never distracting.
+	if path_points.size() < 2:
 		return
-	if segment_mode:
-		if seg_from.distance_to(seg_to) < 40.0:
-			return
-		var tangent := (seg_to - seg_from).normalized()
-		var mid := _seg_point(0.5)
-		draw_circle(mid, 34.0, Color(1, 0.78, 0.18, 0.22))
-		_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16), 1.1)
-		return
-	if radius < 30.0:
-		return
-	var total := sweep()
-	var mid_a := angle_from + total * 0.5
-	var mid := centre + Vector2(cos(mid_a), sin(mid_a)) * radius
-	var tangent := Vector2(-sin(mid_a), cos(mid_a)) * float(direction)
-	_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16), 1.0)
+	var n := path_points.size()
+	var centroid := Vector2.ZERO
+	for p in path_points:
+		centroid += p
+	centroid /= float(n)
+	var view := size
+	if view.x < 100.0:
+		view = Vector2(720, 1280)
+	var rx := view.x * 0.455
+	var ry := view.y * 0.465
+	for i in n:
+		var a := path_points[i]
+		var b := path_points[(i + 1) % n]
+		var mid := a.lerp(b, 0.5)
+		var dir := mid - centroid
+		if dir.length() < 1.0:
+			dir = Vector2.RIGHT
+		var ang := dir.angle()
+		var rim := centroid + Vector2(cos(ang) * rx, sin(ang) * ry)
+		# Tangent along the rim, oriented a -> b.
+		var tangent := Vector2(-sin(ang) * ry, cos(ang) * rx).normalized()
+		if tangent.dot(b - a) < 0.0:
+			tangent = -tangent
+		var lit := i == path_highlight_from and (i + 1) % n == path_highlight_to
+		var col := Color(1.0, 0.80, 0.30, 0.55) if lit \
+			else Color(1, 1, 1, 0.26)
+		var normal := Vector2(-tangent.y, tangent.x)
+		var tip := rim + tangent * 13.0
+		var back := rim - tangent * 9.0
+		draw_line(back + normal * 14.0, tip, col, 5.0, true)
+		draw_line(tip, back - normal * 14.0, col, 5.0, true)

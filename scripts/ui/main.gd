@@ -140,6 +140,7 @@ const EMULATED_DEVICE := -2 # InputEvent device id for emulated events
 var _active_touches: Dictionary = {} # touch index -> Vector2 position
 var _emulated_touch_index := -1 # first touch: Godot's mouse source
 var _touch_gestures: Dictionary = {} # index -> manual gesture dict
+var _scroll_momentum: Array = [] # [{sc, vel}] v1.18 fling decay
 var _peek_frame: PanelContainer # public coloured frame while hand open
 var _peek_frame_label: Label
 var _peek_prompt: PanelContainer
@@ -198,6 +199,7 @@ var _menu_panel: Control
 var _count_option: OptionButton
 var _slots_box: VBoxContainer
 var _slot_kinds: Array[int] = [0, 2, 1, 2, 3] # index into KIND_VALUES
+var _slot_avatars: Array[int] = [0, 1, 2, 3, 4] # v1.18 five cats, tap to cycle
 var _slot_names: Array[String] = ["بازیکن ۱", "بازیکن ۲", "بازیکن ۳",
 	"بازیکن ۴", "بازیکن ۵"]
 # --- game nodes
@@ -283,8 +285,13 @@ func _ready() -> void:
 		await _take_screenshot(_arg_value(args, "--screenshot-seating="))
 	elif _arg_value(args, "--screenshot-table=") != "":
 		fast_mode = true
-		start_game(_table_demo_configs(), 20261225, PENDING_WINDOW_MS,
-			"table", [0, 1, 2, 3])
+		# v1.18: human turns auto-enter private view, so demo a bot
+		# turn to capture the public table stage.
+		start_game([
+			{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			{"kind": "human", "difficulty": "", "name": "حسین"},
+			{"kind": "human", "difficulty": "", "name": "سارا"},
+		], 20261225, PENDING_WINDOW_MS, "table", [0, 1, 2])
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-table="))
 	elif _arg_value(args, "--screenshot-fan=") != "":
@@ -652,6 +659,21 @@ func _open_settings() -> void:
 	_refresh_sound_toggle()
 	_settings_box.add_child(_label(
 		"صدای «دید»ی دکمه‌ها پیش‌فرض خاموش است؛\nاینجا می‌توانی روشنش کنی و انتخابت ذخیره می‌شود.", 21))
+	# v1.18 (Hosein): seating/layout lives inside settings, not as a
+	# standalone button in the middle of the table.
+	var layout_btn := _big_button(
+		"✏️ چیدمان صندلی‌ها: روشن" if _edit_layout else "✏️ چیدمان صندلی‌ها: خاموش",
+		Color(0.45, 0.35, 0.10) if _edit_layout else C_SURFACE_2)
+	layout_btn.custom_minimum_size = Vector2(0, 84)
+	layout_btn.disabled = engine == null
+	layout_btn.pressed.connect(func() -> void:
+		_click()
+		_edit_layout = not _edit_layout
+		_settings_overlay.visible = false
+		if engine != null:
+			_return_to_table() # edit mode holds the table stage
+			_rebuild_table())
+	_settings_box.add_child(layout_btn)
 	var close := _big_button("✅ بستن", C_TEAL)
 	close.pressed.connect(func() -> void:
 		_settings_overlay.visible = false
@@ -735,6 +757,7 @@ func _label(text: String, size := 24, bold := false,
 	l.text = text
 	l.horizontal_alignment = align
 	l.text_direction = Control.TEXT_DIRECTION_RTL
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE # v1.18 touch scroll passes through text
 	# Autowrap only for long paragraphs: in an HBox a wrapping label
 	# collapses to minimum width and stacks letters vertically.
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if text.length() > 60 \
@@ -1080,6 +1103,8 @@ func _clear_box(box: Container) -> void:
 
 func _build_menu() -> void:
 	_menu_panel = ScrollContainer.new()
+	_menu_panel.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_menu_panel.scroll_deadzone = 8
 	_full_rect(_menu_panel)
 	add_child(_menu_panel)
 	var margin := MarginContainer.new()
@@ -1137,6 +1162,7 @@ func _build_menu() -> void:
 	box.add_child(settings_btn)
 
 	var how := PanelContainer.new()
+	how.mouse_filter = Control.MOUSE_FILTER_IGNORE # drag scrolls help
 	how.add_theme_stylebox_override("panel", _panel_style(C_SURFACE))
 	var how_label := _label(HOW_TO_PLAY, 21, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	how.add_child(how_label)
@@ -1171,9 +1197,24 @@ func _rebuild_slots() -> void:
 	for i in count:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
+		# v1.18: tap avatar to cycle the five cats (duplicates allowed).
+		var av_btn := Button.new()
+		av_btn.custom_minimum_size = Vector2(76, 76)
+		av_btn.tooltip_text = "انتخاب آواتار"
+		var av := EKCatAvatar.new(_slot_avatars[i] % 5, Vector2(68, 68))
+		av.position = Vector2(4, 4)
+		av.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		av_btn.add_child(av)
+		var av_idx := i
+		av_btn.pressed.connect(func() -> void:
+			_click()
+			_slot_avatars[av_idx] = (_slot_avatars[av_idx] + 1) % 5
+			av.set_state(_slot_avatars[av_idx],
+				EKTableLayout.color_for(av_idx), false))
+		row.add_child(av_btn)
 		var name_edit := LineEdit.new()
 		name_edit.text = _slot_names[i]
-		name_edit.custom_minimum_size = Vector2(190, 60)
+		name_edit.custom_minimum_size = Vector2(170, 64)
 		name_edit.add_theme_font_size_override("font_size", 24)
 		name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		var idx := i
@@ -1183,7 +1224,7 @@ func _rebuild_slots() -> void:
 		# v1.13: every seat freely human or bot (difficulty) —
 		# table mode is the only mode, bots included.
 		var kind := OptionButton.new()
-		kind.custom_minimum_size = Vector2(300, 60)
+		kind.custom_minimum_size = Vector2(260, 64)
 		kind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		kind.add_theme_font_size_override("font_size", 23)
 		for k in KIND_LABELS.size():
@@ -1195,6 +1236,12 @@ func _rebuild_slots() -> void:
 		_slots_box.add_child(row)
 
 
+func _avatar_for(pid: int) -> int:
+	if pid >= 0 and pid < configs.size():
+		return int(configs[pid].get("avatar", pid % 5)) % 5
+	return pid % 5
+
+
 func _menu_configs() -> Array:
 	var count: int = _count_option.get_selected_id()
 	var out: Array = []
@@ -1204,7 +1251,7 @@ func _menu_configs() -> Array:
 		if nm == "":
 			nm = "بازیکن " + fa_num(i + 1)
 		out.append({"kind": kv["kind"], "difficulty": kv["difficulty"],
-			"name": nm})
+			"name": nm, "avatar": _slot_avatars[i] % 5})
 	return out
 
 
@@ -1340,7 +1387,7 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	var root := Control.new()
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.custom_minimum_size = Vector2(pile_size.x * 2.0 + 26.0,
-		pile_size.y + 78.0)
+		pile_size.y + 104.0)
 	root.size = root.custom_minimum_size
 	root.set_meta("pile_size", pile_size)
 	var deck := EKCardView.new({}, true, pile_size)
@@ -1348,30 +1395,30 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	deck.disabled = true
 	deck.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	deck.rotation_degrees = 2.0
-	deck.position = Vector2(0, 40)
+	deck.position = Vector2(0, 56)
 	root.add_child(deck)
 	var discard := EKCardView.new({}, false, pile_size)
 	discard.name = "discard"
 	discard.disabled = true
 	discard.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	discard.rotation_degrees = -3.0
-	discard.position = Vector2(pile_size.x + 26.0, 40)
-	discard.modulate = Color(0.4, 0.45, 0.42, 0.55)
+	discard.position = Vector2(pile_size.x + 26.0, 56)
+	discard.modulate = Color(1, 1, 1, 0.9)
 	root.add_child(discard)
 	var gauge := EKKittenGauge.new(Vector2(150, 132))
 	gauge.name = "gauge"
-	gauge.position = Vector2(pile_size.x - 62.0, -58)
+	gauge.position = Vector2(pile_size.x - 62.0, -84) # v1.18: clear of deck
 	gauge.z_index = 5
 	root.add_child(gauge)
 	var deck_cap := _label("", 18, true)
 	deck_cap.name = "deck_cap"
-	deck_cap.position = Vector2(0, pile_size.y + 42.0)
+	deck_cap.position = Vector2(0, pile_size.y + 58.0)
 	deck_cap.size = Vector2(pile_size.x, 26)
 	deck_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(deck_cap)
 	var disc_cap := _label("", 18, true)
 	disc_cap.name = "disc_cap"
-	disc_cap.position = Vector2(pile_size.x + 26.0, pile_size.y + 42.0)
+	disc_cap.position = Vector2(pile_size.x + 26.0, pile_size.y + 58.0)
 	disc_cap.size = Vector2(pile_size.x, 26)
 	disc_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(disc_cap)
@@ -1401,8 +1448,7 @@ func _refresh_center_piles(root: Control) -> void:
 	var discard := root.get_node_or_null("discard") as EKCardView
 	if discard != null:
 		discard.set_card(top, false)
-		discard.modulate = Color.WHITE if disc_n > 0 \
-			else Color(0.4, 0.45, 0.42, 0.55)
+		discard.modulate = Color.WHITE
 	var gauge := root.get_node_or_null("gauge") as EKKittenGauge
 	if gauge != null:
 		gauge.set_percent(pct, "٪" + fa_num(pct))
@@ -1657,10 +1703,10 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 27, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
-	var avatar := EKCatAvatar.new(pid % 5, Vector2(112, 112))
+	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(112, 112))
 	avatar.name = "avatar"
 	avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	avatar.set_state(pid % 5, EKTableLayout.color_for(pid), false)
+	avatar.set_state(_avatar_for(pid), EKTableLayout.color_for(pid), false)
 	box.add_child(avatar)
 	var info := _label("", 21, true)
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1683,7 +1729,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	box.add_child(ribbon)
 	if in_game:
 		var nope := _big_button("🚫 نه!", Color(0.55, 0.10, 0.10))
-		nope.custom_minimum_size = Vector2(132, 52)
+		nope.custom_minimum_size = Vector2(144, 60)
 		nope.add_theme_font_size_override("font_size", 26)
 		for state_name in ["normal", "hover", "pressed", "disabled"]:
 			var nsb := nope.get_theme_stylebox(state_name).duplicate() as StyleBoxFlat
@@ -1713,7 +1759,7 @@ func _place_seat_card(card: Control, pid: int,
 	var pos: Vector2 = _seat_positions.get(pid, Vector2(0.5, 0.5))
 	card.position = Vector2(pos.x * view_size.x, pos.y * view_size.y) \
 		- card_size * 0.5
-	card.rotation_degrees = EKTableLayout.rotation_for_position(pos)
+	card.rotation_degrees = 0.0 # v1.18: labels upright/readable at every seat
 
 
 func _place_at_seat(card: Control, seat: Dictionary,
@@ -1723,7 +1769,7 @@ func _place_at_seat(card: Control, seat: Dictionary,
 	var anchor: Vector2 = seat["anchor"]
 	card.position = Vector2(anchor.x * view_size.x, anchor.y * view_size.y) \
 		- card_size * 0.5
-	card.rotation_degrees = float(seat["rotation_deg"])
+	card.rotation_degrees = 0.0 # v1.18: upright labels
 
 
 ## Rebuild the public table view: profile cards at seats, centre status,
@@ -1770,35 +1816,27 @@ func _rebuild_table() -> void:
 	centre.add_child(_table_bar)
 	_table_countdown_label = _label("", 38, true)
 	centre.add_child(_table_countdown_label)
+	# v1.18 (Hosein): home/settings sit in the screen corners,
+	# OUTSIDE the oval table, small and unobtrusive. Layout moved
+	# into settings — no standalone button on the table.
 	var menu_btn := _big_button("🏠", C_SURFACE_2)
-	menu_btn.set_anchors_preset(Control.PRESET_CENTER)
-	menu_btn.offset_left = -132
-	menu_btn.offset_right = -52
-	menu_btn.offset_top = 222
-	menu_btn.offset_bottom = 282
+	menu_btn.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	menu_btn.offset_left = 14
+	menu_btn.offset_right = 86
+	menu_btn.offset_top = 14
+	menu_btn.offset_bottom = 86
+	menu_btn.modulate = Color(1, 1, 1, 0.88)
 	menu_btn.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
 	_table_panel.add_child(menu_btn)
-	var edit_btn := _big_button("✏️ چیدمان" if not _edit_layout else "✅ تمام",
-		Color(0.45, 0.35, 0.10) if _edit_layout else C_SURFACE_2)
-	edit_btn.set_anchors_preset(Control.PRESET_CENTER)
-	edit_btn.offset_left = -44
-	edit_btn.offset_right = 96
-	edit_btn.offset_top = 222
-	edit_btn.offset_bottom = 282
-	edit_btn.add_theme_font_size_override("font_size", 22)
-	edit_btn.pressed.connect(func() -> void:
-		_click()
-		_edit_layout = not _edit_layout
-		_rebuild_table())
-	_table_panel.add_child(edit_btn)
 	var gear := _big_button("⚙️", C_SURFACE_2)
-	gear.set_anchors_preset(Control.PRESET_CENTER)
-	gear.offset_left = 104
-	gear.offset_right = 164
-	gear.offset_top = 222
-	gear.offset_bottom = 282
+	gear.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	gear.offset_left = -86
+	gear.offset_right = -14
+	gear.offset_top = 14
+	gear.offset_bottom = 86
+	gear.modulate = Color(1, 1, 1, 0.88)
 	gear.pressed.connect(_open_settings)
 	_table_panel.add_child(gear)
 	if _edit_layout:
@@ -1806,8 +1844,8 @@ func _rebuild_table() -> void:
 		edit_hint.set_anchors_preset(Control.PRESET_CENTER)
 		edit_hint.offset_left = -260
 		edit_hint.offset_right = 260
-		edit_hint.offset_top = 286
-		edit_hint.offset_bottom = 326
+		edit_hint.offset_top = 96
+		edit_hint.offset_bottom = 136
 		_table_panel.add_child(edit_hint)
 	if _seat_positions.size() != configs.size():
 		_seat_positions = _default_seat_positions(configs.size())
@@ -1853,7 +1891,7 @@ func _refresh_table() -> void:
 		sb.set_corner_radius_all(28)
 		sb.set_border_width_all(0)
 		if w.has("avatar") and is_instance_valid(w["avatar"]):
-			(w["avatar"] as EKCatAvatar).set_state(pid % 5, C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive)
+			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive)
 		if pid == _steal_pid and player.is_alive:
 			sb.set_border_width_all(8)
 			sb.border_color = Color(1.0, 0.35, 0.25)
@@ -1903,11 +1941,9 @@ func _refresh_table() -> void:
 		if _table_bar.visible:
 			_table_bar.max_value = STEAL_GIVE_SEC
 			_table_bar.value = maxf(0.0, _steal_time_left)
-		if acting >= 0 and is_human(acting) and _steal_pid < 0:
-			var pickup := _big_button("📱 من %s هستم" % player_label(acting),
-				C_SURFACE_2)
-			pickup.pressed.connect(func() -> void: _pick_up_phone(acting))
-			_table_card_holder.add_child(pickup)
+		# v1.18 (Hosein): no «من X هستم» button/dialog at all — the
+		# acting human's private view opens automatically (_drive_table);
+		# banner + thumb zone identify them, hand stays thumb-gated.
 
 
 ## Animated chevrons from current to next player around the table
@@ -2674,6 +2710,20 @@ func _show_turn_banner(pid: int) -> void:
 
 
 func _process(delta: float) -> void:
+	# v1.18 scroll momentum (fling) with exponential decay.
+	for i in range(_scroll_momentum.size() - 1, -1, -1):
+		var m: Dictionary = _scroll_momentum[i]
+		var scm: ScrollContainer = m.get("sc")
+		if scm == null or not is_instance_valid(scm) or not scm.visible:
+			_scroll_momentum.remove_at(i)
+			continue
+		scm.scroll_vertical = maxi(0, scm.scroll_vertical
+			+ int(float(m["vel"]) * delta))
+		m["vel"] = float(m["vel"]) * exp(-3.2 * delta)
+		if absf(float(m["vel"])) < 30.0:
+			_scroll_momentum.remove_at(i)
+		else:
+			_scroll_momentum[i] = m
 	# v1.16 watchdog: dim overlays can NEVER stick (Hosein photo:
 	# dimmed table + clipped panel after kitten). Guaranteed clear.
 	if _kitten_overlay != null and _kitten_overlay.visible and _kitten_deadline_msec > 0 and Time.get_ticks_msec() > _kitten_deadline_msec:
@@ -2915,14 +2965,19 @@ func _drive_table() -> void:
 		if engine.state.stage != EKGameState.STAGE_DEFUSE:
 			_schedule_ai_move(acting)
 		return
+	if _edit_layout:
+		if not table_public:
+			_return_to_table()
+		else:
+			_refresh_table()
+		return
 	if table_public or _picked_up_for != acting:
-		# Wait on the table until the acting player picks the phone up.
-		table_public = true
-		_picked_up_for = -1
-		viewer_id = -1
-		_game_panel.visible = false
-		_table_panel.visible = true
-		_rebuild_table()
+		# v1.18: turn flows automatically into the acting human's
+		# private view — no pick-up tap. Privacy unchanged: hand
+		# only while their thumb holds the left-middle zone.
+		_close_peek()
+		selected_ids.clear()
+		_enter_private_view(acting)
 		return
 	viewer_id = acting
 	_refresh()
@@ -3275,7 +3330,7 @@ func _refresh_players(view: Dictionary) -> void:
 			w["text"] = text
 			(w["label"] as Label).text = text
 			(w["name_label"] as Label).text = player_label(pid)
-			(w["avatar"] as EKCatAvatar).set_state(pid % 5, C_GOLD if is_current else EKTableLayout.color_for(pid), is_current, not bool(pv["is_alive"]))
+			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if is_current else EKTableLayout.color_for(pid), is_current, not bool(pv["is_alive"]))
 		if w["color"] != color:
 			w["color"] = color
 			var sb := StyleBoxFlat.new()
@@ -3694,11 +3749,13 @@ func _layout_fan() -> void:
 		# v1.12 continuous browse weight from the smoothed 2D focus:
 		# neighbours part/enlarge gradually, never swap discretely.
 		var browse_w := 0.0
+		var browse_dx := 0.0
 		if not picked and _browse_point != Vector2.INF \
 				and not _drag.is_empty() \
 				and String(_drag.get("state", "")) == "browse":
 			var centre0 := base_pos + card_size * 0.5
 			var dx := (centre0.x - _browse_point.x) / maxf(spacing, 28.0)
+			browse_dx = dx
 			var dy := (centre0.y - _browse_point.y) \
 				/ maxf(card_size.y * 0.52, 40.0)
 			browse_w = clampf(1.0 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
@@ -3708,8 +3765,8 @@ func _layout_fan() -> void:
 		# Lower rows draw above upper rows; browse/pickup above all.
 		var z := row * 40 + col
 		if browse_w > 0.001:
-			lift = (88.0 if rows == 1 else 70.0) * browse_w # v1.14 higher
-			var bs := 1.0 + (0.20 if rows == 1 else 0.22) * browse_w
+			lift = (136.0 if rows == 1 else 112.0) * browse_w # v1.18 higher
+			var bs := 1.0 + (0.36 if rows == 1 else 0.38) * browse_w # v1.18 larger
 			scale_v = Vector2(bs, bs)
 			if cid == _browse_id:
 				z = 150
@@ -3722,6 +3779,9 @@ func _layout_fan() -> void:
 			scale_v = Vector2(1.14, 1.14)
 			z = 100
 		var pos := base_pos - Vector2(0, lift)
+		if browse_w > 0.001 and cid != _browse_id:
+			# v1.18: neighbours part sideways for the focused card.
+			pos.x += signf(browse_dx) * 30.0 * browse_w
 		if browse_w > 0.5:
 			# Keep the enlarged card fully on screen.
 			var bw := card_size.x * scale_v.x
@@ -4045,6 +4105,24 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenDrag:
 		_on_touch_drag(event as InputEventScreenDrag)
 		return
+	# v1.18 first-finger drag scroll for menu/help (emulated mouse
+	# path): press on non-button menu area, drag, fling.
+	if _menu_panel != null and _menu_panel.visible \
+			and not _any_overlay_visible():
+		if event is InputEventMouseButton:
+			var mbm := event as InputEventMouseButton
+			if mbm.button_index == MOUSE_BUTTON_LEFT:
+				if mbm.pressed:
+					var hitm := _hit_control(mbm.global_position)
+					if hitm.get("control") is ScrollContainer:
+						_start_touch_gesture(MOUSE_OWNER,
+							mbm.global_position, hitm["control"])
+				elif _touch_gestures.has(MOUSE_OWNER):
+					_manual_release(MOUSE_OWNER, mbm.global_position, false)
+		elif event is InputEventMouseMotion \
+				and _touch_gestures.has(MOUSE_OWNER):
+			var mmm := event as InputEventMouseMotion
+			_manual_motion(MOUSE_OWNER, mmm.global_position, mmm.relative)
 	# Mouse path: desktop pointer, or the emulated first touch.
 	if engine == null or _game_panel == null or not _game_panel.visible:
 		return
@@ -4217,9 +4295,21 @@ func _manual_motion(index: int, pos: Vector2, relative: Vector2) -> void:
 		return
 	match String(g.get("kind", "")):
 		"button":
-			control.modulate = _button_press_tint(g) \
-				if _control_has_point(control, pos) \
-				else g.get("modulate", Color.WHITE)
+			# v1.18: dragging a button inside a scroll area scrolls
+			# (help/menu) instead of pressing it.
+			var sc0: ScrollContainer = g.get("scroll")
+			if sc0 != null and is_instance_valid(sc0) \
+					and pos.distance_to(g.get("start", pos)) > 18.0:
+				control.modulate = g.get("modulate", Color.WHITE)
+				g = {"kind": "scroll", "control": sc0, "vel": 0.0,
+					"last_msec": Time.get_ticks_msec()}
+				_touch_gestures[index] = g
+				control = sc0
+			else:
+				control.modulate = _button_press_tint(g) \
+					if _control_has_point(control, pos) \
+					else g.get("modulate", Color.WHITE)
+				return
 		"slider":
 			_set_slider_from_pos(control as HSlider, pos)
 		"seat":
@@ -4229,8 +4319,12 @@ func _manual_motion(index: int, pos: Vector2, relative: Vector2) -> void:
 			var sc := control as ScrollContainer
 			sc.scroll_vertical = maxi(0,
 				sc.scroll_vertical - int(relative.y))
-			sc.scroll_horizontal = maxi(0,
-				sc.scroll_horizontal - int(relative.x))
+			var now := Time.get_ticks_msec()
+			var dt := maxf(1.0, float(now - int(g.get("last_msec", now))))
+			g["vel"] = lerpf(float(g.get("vel", 0.0)),
+				-relative.y * 1000.0 / dt, 0.55) # px/s for momentum
+			g["last_msec"] = now
+			_touch_gestures[index] = g
 
 
 func _manual_release(index: int, pos: Vector2, canceled: bool) -> void:
@@ -4241,6 +4335,10 @@ func _manual_release(index: int, pos: Vector2, canceled: bool) -> void:
 		if control == null or not is_instance_valid(control):
 			return
 		match String(g.get("kind", "")):
+			"scroll":
+				if not canceled and absf(float(g.get("vel", 0.0))) > 120.0:
+					_scroll_momentum.append({"sc": control,
+						"vel": float(g["vel"])})
 			"button":
 				control.modulate = g.get("modulate", Color.WHITE)
 				if not canceled and _control_has_point(control, pos) \
@@ -4321,7 +4419,8 @@ func _start_touch_gesture(index: int, pos: Vector2,
 	elif control is LineEdit:
 		_touch_gestures[index] = {"kind": "lineedit", "control": control}
 	elif control is ScrollContainer:
-		_touch_gestures[index] = {"kind": "scroll", "control": control}
+		_touch_gestures[index] = {"kind": "scroll", "control": control,
+			"vel": 0.0, "last_msec": Time.get_ticks_msec()}
 	elif control.has_meta("seat_pid"):
 		var pid := int(control.get_meta("seat_pid"))
 		var in_game := bool(control.get_meta("seat_in_game"))
@@ -4332,7 +4431,8 @@ func _start_touch_gesture(index: int, pos: Vector2,
 				"pid": pid, "in_game": in_game}
 	elif control is BaseButton:
 		_touch_gestures[index] = {"kind": "button", "control": control,
-			"modulate": control.modulate}
+			"modulate": control.modulate, "start": pos,
+			"scroll": _scroll_ancestor(control)}
 		control.modulate = _button_press_tint(_touch_gestures[index])
 
 
@@ -4374,6 +4474,18 @@ func _collect_hits(node: Node, pos: Vector2, state: Dictionary) -> void:
 		_collect_hits(child, pos, state)
 
 
+func _scroll_ancestor(c: Control) -> ScrollContainer:
+	var n: Node = c
+	while n != null:
+		if n is ScrollContainer:
+			return n as ScrollContainer
+		# Overlays sit above the menu: never scroll through them.
+		if n is PanelContainer and (n as Control).z_index >= 900:
+			return null
+		n = n.get_parent()
+	return null
+
+
 func _classify_hit(c: Control, order: int, state: Dictionary) -> void:
 	if c is EKCardView:
 		return # deck/fan/overlay faces: gesture logic owns these
@@ -4390,6 +4502,10 @@ func _classify_hit(c: Control, order: int, state: Dictionary) -> void:
 		actionable = true
 	elif c is Label or c is ProgressBar:
 		return # display only: never blocks a manual finger
+	elif _scroll_ancestor(c) != null:
+		# v1.18: help/menu surfaces drag-scroll instead of occluding.
+		c = _scroll_ancestor(c)
+		actionable = true
 	if actionable:
 		var z := _effective_z(c)
 		if z > int(state["best_z"]) or (z == int(state["best_z"]) \
@@ -5518,11 +5634,13 @@ func run_smoke() -> bool:
 	], 424242, 400)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	if game_mode != "table" or not _table_panel.visible:
-		failures.append("v1.13 game does not start on the table stage")
+	if game_mode != "table":
+		failures.append("v1.13 game does not start in table mode")
+	# v1.18: acting human auto-enters private view, no pick-up tap.
 	if engine.acting_player_id() >= 0 \
-			and is_human(engine.acting_player_id()):
-		_enter_private_view(engine.acting_player_id())
+			and is_human(engine.acting_player_id()) \
+			and not _game_panel.visible:
+		failures.append("v1.18 acting human not auto-entered")
 	if not _game_panel.visible:
 		failures.append("game panel not visible after start")
 	if _hand_box.get_child_count() == 0:
@@ -5571,9 +5689,15 @@ func run_smoke() -> bool:
 		{"kind": "human", "difficulty": "", "name": "ب"},
 	], 777, 400)
 	await get_tree().process_frame
-	if not _table_panel.visible or viewer_id != -1:
-		failures.append("v1.13 two-human game not waiting on table")
-	_enter_private_view(engine.acting_player_id())
+	# v1.18: no «من X هستم» friction — private view opens by itself,
+	# viewer is acting player, hand still thumb-gated (checked below).
+	if _table_panel.visible or not _game_panel.visible:
+		failures.append("v1.18 two-human game did not auto-enter private view")
+	if viewer_id != engine.acting_player_id():
+		failures.append("v1.18 viewer is not acting player after auto-enter")
+	for node in find_children("*", "Button", true, false):
+		if "هستم" in (node as Button).text:
+			failures.append("v1.18 pick-up button still exists: " + (node as Button).text)
 	if _cover_mode != "" or _cover_overlay.visible:
 		failures.append("v1.10 blocking pass window still shown")
 	if viewer_id != engine.acting_player_id():
@@ -5829,8 +5953,9 @@ func run_smoke() -> bool:
 		# public table; no window, nobody's hand visible.
 		if _cover_mode != "" or _cover_overlay.visible:
 			failures.append("v1.10 pass window after draw reveal")
-		if not _table_panel.visible or viewer_id != -1:
-			failures.append("v1.13 phone not back on table after draw")
+		# v1.18: next human auto-enters; no table wait, no pick-up tap.
+		if _table_panel.visible or viewer_id != engine.acting_player_id():
+			failures.append("v1.18 next player did not auto-enter after draw")
 		if _hand_box.visible:
 			failures.append("v1.10 next hand visible without thumb")
 	# Discard drop: pick up a playable card, release on discard pile.
@@ -6426,7 +6551,7 @@ func run_smoke() -> bool:
 	_rebuild_slots()
 	await get_tree().process_frame
 	for row in _slots_box.get_children():
-		var kind_btn := row.get_child(1) as OptionButton
+		var kind_btn := row.get_child(2) as OptionButton # v1.18 avatar first
 		if kind_btn == null or kind_btn.disabled:
 			failures.append("v1.13 seat kind selector disabled in menu")
 	_start_from_menu()
@@ -6440,6 +6565,37 @@ func run_smoke() -> bool:
 		failures.append("v1.13 table seating lost bot selection: %s"
 			% str(configs))
 	_seating_panel.visible = false
+	# v1.18 avatar selection + touch scroll (help/menu).
+	_show_menu()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var av_before := _slot_avatars[0]
+	var row0 := _slots_box.get_child(0) as HBoxContainer
+	var av_btn := row0.get_child(0) as Button
+	if av_btn == null or av_btn.custom_minimum_size.y < 64.0:
+		failures.append("v1.18 avatar picker missing/small")
+	else:
+		av_btn.pressed.emit()
+		if _slot_avatars[0] != (av_before + 1) % 5:
+			failures.append("v1.18 avatar tap did not cycle")
+		if int(_menu_configs()[0].get("avatar", -1)) != _slot_avatars[0]:
+			failures.append("v1.18 avatar not in configs")
+	_menu_panel.scroll_vertical = 100000 # help text at the bottom
+	await get_tree().process_frame
+	var help_pos := Vector2(360, 640)
+	var hit_h := _hit_control(help_pos)
+	if not (hit_h.get("control") is ScrollContainer):
+		# help may be below fold; any menu surface must resolve to scroll
+		hit_h = _hit_control(Vector2(360, 640))
+	if hit_h.get("control") is ScrollContainer:
+		var scroll_before: int = _menu_panel.scroll_vertical
+		_start_touch_gesture(7, Vector2(360, 640), hit_h["control"])
+		_manual_motion(7, Vector2(360, 780), Vector2(0, 140))
+		if _menu_panel.scroll_vertical >= scroll_before:
+			failures.append("v1.18 touch drag did not scroll menu/help")
+		_manual_release(7, Vector2(360, 780), false)
+	else:
+		failures.append("v1.18 menu surface not touch-scrollable: %s" % str(hit_h))
 
 	# --- v1.9 table stage: bar-only pending, coloured circles,
 	# 4s claim (real + bluff), 5s steal give / random on expiry.
@@ -6555,7 +6711,7 @@ func run_smoke() -> bool:
 	if _browse_id >= 0 and _fan_targets.has(_browse_id) and _fan_slots.has(_browse_id):
 		var slot_y114: float = (_fan_slots[_browse_id]["centre"] as Vector2).y - _fan_card_size().y * 0.5
 		var lift114: float = slot_y114 - (_fan_targets[_browse_id]["pos"] as Vector2).y
-		if lift114 < 55.0:
+		if lift114 < 100.0:
 			failures.append("v1.14 browse lift too low: %f" % lift114)
 	else:
 		failures.append("v1.14 browse did not focus a card")
