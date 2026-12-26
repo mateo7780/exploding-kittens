@@ -10,6 +10,7 @@ var character := 0
 var ring_color := Color.WHITE
 var highlighted := false
 var dimmed := false
+var muted := false # v1.20 non-current players slightly dimmer
 
 func _init(p_character := 0, p_size := Vector2(112, 112)) -> void:
 	character = p_character
@@ -17,11 +18,12 @@ func _init(p_character := 0, p_size := Vector2(112, 112)) -> void:
 	size = p_size
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-func set_state(p_character: int, p_ring: Color, p_highlighted: bool, p_dimmed := false) -> void:
+func set_state(p_character: int, p_ring: Color, p_highlighted: bool, p_dimmed := false, p_muted := false) -> void:
 	character = p_character
 	ring_color = p_ring
 	highlighted = p_highlighted
 	dimmed = p_dimmed
+	muted = p_muted
 	queue_redraw()
 
 func _draw() -> void:
@@ -29,9 +31,12 @@ func _draw() -> void:
 	var r := minf(size.x, size.y) * 0.5 - 4.0
 	if r < 18.0:
 		return
-	var alpha := 0.45 if dimmed else 1.0
+	var alpha := 0.45 if dimmed else (0.70 if muted else 1.0)
 	if highlighted:
-		draw_circle(c, r + 3.0, Color(1, 0.78, 0.18, 0.45 * alpha))
+		# v1.20 gold halo: layered glow so current player is unmistakable.
+		for i in 4:
+			draw_circle(c, r + 12.0 - float(i) * 3.0,
+				Color(1, 0.76, 0.16, (0.10 + float(i) * 0.09) * alpha))
 	draw_circle(c + Vector2(0, 4), r, Color(0, 0, 0, 0.28 * alpha))
 	var bg: Color = [Color(0.45, 0.26, 0.12), Color(0.10, 0.32, 0.20), Color(0.13, 0.20, 0.30), Color(0.32, 0.22, 0.14), Color(0.28, 0.18, 0.34), Color(0.16, 0.14, 0.18), Color(0.12, 0.24, 0.34), Color(0.36, 0.24, 0.10), Color(0.14, 0.16, 0.20), Color(0.22, 0.16, 0.38)][character % AVATAR_COUNT]
 	bg.a = alpha
@@ -49,7 +54,7 @@ func _draw() -> void:
 		7: _crown(c, r, alpha)
 		8: _ninja(c, r, alpha)
 		9: _wizard(c, r, alpha)
-	draw_arc(c, r - 2.0, 0, TAU, 64, Color(0.78, 0.62, 0.32, alpha), 7.0 if highlighted else 5.0, true)
+	draw_arc(c, r - 2.0, 0, TAU, 64, Color(1.0, 0.80, 0.22, alpha) if highlighted else Color(0.78, 0.62, 0.32, alpha), 10.0 if highlighted else 5.0, true)
 	draw_arc(c, r - 7.0, 0, TAU, 64, Color(ring_color, alpha), 3.0, true)
 	draw_arc(c, r - 8.0, PI * 1.05, PI * 1.55, 24, Color(1, 1, 1, 0.55 * alpha), 4.0, true)
 

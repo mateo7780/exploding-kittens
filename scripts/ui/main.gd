@@ -52,6 +52,11 @@ var _edit_layout := false # table mode: profile cards draggable in-game
 var sound_enabled := false # UI click; OFF by default, settings toggle (v1.3)
 const SETTINGS_PATH := "user://settings.cfg"
 var _settings_overlay: Control
+var _avatar_picker_overlay: Control # v1.20 long-press avatar picker
+var _avatar_picker_box: VBoxContainer
+var _slot_avatar_views: Array = []
+var _long_press: Dictionary = {}
+const AVATAR_NAMES := ["تاکو", "هندونه", "رنگین‌کمان", "سیب‌زمینی", "ریشو", "دزد دریایی", "فضانورد", "تاج‌دار", "نینجا", "جادوگر"]
 var _settings_box: VBoxContainer
 var _sound_toggle_btn: Button
 var _seating_arrow: EKTurnArrow
@@ -453,6 +458,31 @@ func _setup_screenshot_state(state_name: String) -> void:
 			_defuse_phase = ""
 			_start_defuse_timer(0)
 			_defuse_time_left = 4.2
+		"gaugehot", "gaugelow":
+			# v1.20 five players, top avatars + unified dynamite gauge.
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
+				{"kind": "human", "difficulty": "", "name": "سامان", "avatar": 1},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۳", "avatar": 2},
+				{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۴", "avatar": 3},
+				{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۵", "avatar": 4},
+			], 20261226, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2, 3, 4]
+			engine.state.current_pos = 1
+			if state_name == "gaugehot":
+				var hot: Array = []
+				for i in 6:
+					hot.append(EKCard.new(970 + i,
+						EKCard.EXPLODING_KITTEN if i < 3 else EKCard.SKIP, 0))
+				engine.state.draw_pile = hot
+			_sig_piles = ""
+			_sig_players = ""
+			_enter_private_view(1)
+			_refresh()
+			await get_tree().create_timer(2.2).timeout
+		"avatarpicker":
+			_show_menu()
+			_open_avatar_picker(0)
 		"largehand":
 			# v1.8: 14-card hand, peek anchor held, browsing middle.
 			start_game([
@@ -854,6 +884,9 @@ func _build_ui() -> void:
 	_result_box = _overlay_box(_result_overlay)
 	_settings_overlay = _make_overlay()
 	_settings_box = _overlay_box(_settings_overlay)
+	_avatar_picker_overlay = _make_overlay()
+	_avatar_picker_box = _overlay_box(_avatar_picker_overlay)
+	_avatar_picker_overlay.visible = false
 	_game_arrow = EKTurnArrow.new()
 	_game_arrow.z_index = 50 # above panels/piles, below fan cards (100+)
 	_game_arrow.z_as_relative = false
@@ -1211,24 +1244,23 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 
 func _rebuild_slots() -> void:
 	_clear_box(_slots_box)
+	_slot_avatar_views.clear()
 	var count: int = _count_option.get_selected_id()
 	for i in count:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
 		# v1.19: tap avatar to cycle ten cats (duplicates allowed).
 		var av_btn := Button.new()
-		av_btn.custom_minimum_size = Vector2(76, 76)
-		av_btn.tooltip_text = "انتخاب آواتار"
-		var av := EKCatAvatar.new(_slot_avatars[i] % EKCatAvatar.AVATAR_COUNT, Vector2(68, 68))
+		av_btn.custom_minimum_size = Vector2(84, 84)
+		av_btn.tooltip_text = "انتخاب آواتار — نگه دار"
+		var av := EKCatAvatar.new(_slot_avatars[i] % EKCatAvatar.AVATAR_COUNT, Vector2(76, 76))
 		av.position = Vector2(4, 4)
 		av.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		av_btn.add_child(av)
+		_slot_avatar_views.append(av)
 		var av_idx := i
-		av_btn.pressed.connect(func() -> void:
-			_click()
-			_slot_avatars[av_idx] = (_slot_avatars[av_idx] + 1) % EKCatAvatar.AVATAR_COUNT
-			av.set_state(_slot_avatars[av_idx],
-				EKTableLayout.color_for(av_idx), false))
+		# v1.20: tap cycles, LONG-PRESS opens the 10-avatar picker.
+		av_btn.gui_input.connect(_on_slot_avatar_input.bind(av_idx))
 		row.add_child(av_btn)
 		var name_edit := LineEdit.new()
 		name_edit.text = _slot_names[i]
@@ -1252,6 +1284,77 @@ func _rebuild_slots() -> void:
 			_slot_kinds[idx] = kind.get_item_id(sel))
 		row.add_child(kind)
 		_slots_box.add_child(row)
+
+
+func _on_slot_avatar_input(event: InputEvent, idx: int) -> void:
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		var mb := event as InputEventMouseButton
+		if mb.pressed:
+			_long_press = {"idx": idx, "pos": mb.position, "fired": false,
+				"msec": Time.get_ticks_msec()}
+			var token := Time.get_ticks_msec()
+			_long_press["token"] = token
+			get_tree().create_timer(0.45).timeout.connect(func() -> void:
+				if int(_long_press.get("token", -1)) == token \
+						and not bool(_long_press.get("fired", true)):
+					_long_press["fired"] = true
+					_open_avatar_picker(idx))
+		else:
+			if not _long_press.is_empty() and int(_long_press.get("idx", -1)) == idx:
+				var was_long := bool(_long_press.get("fired", false))
+				_long_press = {}
+				if not was_long:
+					_click()
+					_pick_avatar(idx, (_slot_avatars[idx] + 1) % EKCatAvatar.AVATAR_COUNT, false)
+	elif event is InputEventMouseMotion and not _long_press.is_empty():
+		if (event as InputEventMouseMotion).position.distance_to(
+				_long_press.get("pos", Vector2.ZERO)) > 16.0:
+			_long_press = {} # scrolling the menu, not a long-press
+
+
+func _pick_avatar(idx: int, avatar: int, close_picker := true) -> void:
+	_slot_avatars[idx] = avatar % EKCatAvatar.AVATAR_COUNT
+	if idx >= 0 and idx < _slot_avatar_views.size() \
+			and is_instance_valid(_slot_avatar_views[idx]):
+		(_slot_avatar_views[idx] as EKCatAvatar).set_state(
+			_slot_avatars[idx], EKTableLayout.color_for(idx), false)
+	if close_picker and _avatar_picker_overlay != null:
+		_avatar_picker_overlay.visible = false
+
+
+func _open_avatar_picker(idx: int) -> void:
+	_click()
+	_clear_box(_avatar_picker_box)
+	_avatar_picker_box.add_theme_constant_override("separation", 14)
+	_avatar_picker_box.add_child(_label(
+		"آواتار %s" % _slot_names[idx], 30, true))
+	for row_i in 2:
+		var row := HBoxContainer.new()
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		row.add_theme_constant_override("separation", 10)
+		for ci in range(row_i * 5, row_i * 5 + 5):
+			var cell := VBoxContainer.new()
+			cell.add_theme_constant_override("separation", 2)
+			var btn := Button.new()
+			btn.custom_minimum_size = Vector2(104, 104)
+			var av := EKCatAvatar.new(ci, Vector2(96, 96))
+			av.position = Vector2(4, 4)
+			av.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			av.set_state(ci, C_GOLD, ci == _slot_avatars[idx])
+			btn.add_child(av)
+			var pick := ci
+			btn.pressed.connect(func() -> void:
+				_click()
+				_pick_avatar(idx, pick))
+			cell.add_child(btn)
+			cell.add_child(_label(AVATAR_NAMES[ci], 17, true))
+			row.add_child(cell)
+		_avatar_picker_box.add_child(row)
+	var cancel := _big_button("بستن", C_SURFACE_2)
+	cancel.pressed.connect(func() -> void:
+		_avatar_picker_overlay.visible = false)
+	_avatar_picker_box.add_child(cancel)
+	_avatar_picker_overlay.visible = true
 
 
 func _avatar_for(pid: int) -> int:
@@ -1423,9 +1526,12 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	discard.position = Vector2(pile_size.x + 26.0, 56)
 	discard.modulate = Color(1, 1, 1, 0.9)
 	root.add_child(discard)
-	var gauge := EKKittenGauge.new(Vector2(150, 132))
+	# v1.20 unified gauge+dynamite above the gap, clear of both
+	# cards; dotted line (no arrowhead) down to the draw deck.
+	var gauge := EKKittenGauge.new(Vector2(168, 202))
 	gauge.name = "gauge"
-	gauge.position = Vector2(pile_size.x - 62.0, -84) # v1.18: clear of deck
+	gauge.position = Vector2(pile_size.x - 71.0, -150)
+	gauge.connector_to = Vector2(pile_size.x * 0.5 - gauge.position.x, 56.0 - gauge.position.y)
 	gauge.z_index = 5
 	root.add_child(gauge)
 	var deck_cap := _label("", 18, true)
@@ -1909,7 +2015,7 @@ func _refresh_table() -> void:
 		sb.set_corner_radius_all(28)
 		sb.set_border_width_all(0)
 		if w.has("avatar") and is_instance_valid(w["avatar"]):
-			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive)
+			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive, pid != current and player.is_alive)
 		if pid == _steal_pid and player.is_alive:
 			sb.set_border_width_all(8)
 			sb.border_color = Color(1.0, 0.35, 0.25)
@@ -2005,38 +2111,10 @@ func _update_table_arrow() -> void:
 ## Same chevrons on the solo/pass screen: arc over the player panels
 ## from the current player's panel to the next player's panel.
 func _update_game_arrow() -> void:
-	if _game_arrow == null or engine == null or _player_widgets.is_empty() \
-			or not _game_panel.visible:
-		if _game_arrow != null:
-			_game_arrow.visible = false
-		return
-	var current := engine.state.current_player_id()
-	var prev := engine.state.previous_player_id() # v1.12: prev -> current
-	if current < 0 or prev < 0 or current == prev \
-			or current >= _player_widgets.size() \
-			or prev >= _player_widgets.size() \
-			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
+	# v1.20 (Hosein): no turn arrows in the game view — the gold
+	# halo on the current player's top avatar says it all.
+	if _game_arrow != null:
 		_game_arrow.visible = false
-		return
-	var pa: Vector2 = (_player_widgets[prev]["panel"] as Control) \
-		.get_global_rect().get_center()
-	var pb: Vector2 = (_player_widgets[current]["panel"] as Control) \
-		.get_global_rect().get_center()
-	if pa == Vector2.ZERO or pb == Vector2.ZERO:
-		_game_arrow.visible = false
-		return
-	# v1.11 top-edge arrow; v1.12 tail on PREVIOUS panel, tip exactly
-	# on the CURRENT panel, bowed slightly upward.
-	var pa_r: Rect2 = (_player_widgets[prev]["panel"] as Control) \
-		.get_global_rect()
-	var pb_r: Rect2 = (_player_widgets[current]["panel"] as Control) \
-		.get_global_rect()
-	var from_p := Vector2(pa.x, pa_r.position.y - 4.0)
-	var to_p := Vector2(pb.x, pb_r.position.y - 4.0)
-	var bow := Vector2((pa.x + pb.x) * 0.5,
-		minf(pa_r.position.y, pb_r.position.y) - 64.0)
-	_game_arrow.set_segment(from_p, to_p, bow)
-	_game_arrow.visible = true
 
 
 ## Private view of one player (table mode pickup): hand behind
@@ -3304,10 +3382,10 @@ func _refresh_players(view: Dictionary) -> void:
 			var vb := VBoxContainer.new()
 			vb.add_theme_constant_override("separation", 0)
 			vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			var name_l := _label("", 20, true)
+			var name_l := _label("", 23, true)
 			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			vb.add_child(name_l)
-			var avatar := EKCatAvatar.new(_avatar_for(int(pv["id"])), Vector2(60, 60))
+			var avatar := EKCatAvatar.new(_avatar_for(int(pv["id"])), Vector2(82, 82)) # v1.20 larger/clearer
 			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			vb.add_child(avatar)
 			var label := _label("", 19, true)
@@ -3347,8 +3425,14 @@ func _refresh_players(view: Dictionary) -> void:
 		if w["text"] != text:
 			w["text"] = text
 			(w["label"] as Label).text = text
-			(w["name_label"] as Label).text = player_label(pid)
-			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if is_current else EKTableLayout.color_for(pid), is_current, not bool(pv["is_alive"]))
+		# v1.20: gold halo on current, others muted, bold gold name.
+		(w["name_label"] as Label).text = player_label(pid)
+		(w["name_label"] as Label).add_theme_color_override("font_color",
+			Color(1.0, 0.82, 0.30) if is_current else Color(C_CREAM, 0.75))
+		(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid),
+			C_GOLD if is_current else EKTableLayout.color_for(pid),
+			is_current, not bool(pv["is_alive"]),
+			not is_current and bool(pv["is_alive"]))
 		if w["color"] != color:
 			w["color"] = color
 			var sb := StyleBoxFlat.new()
@@ -3437,7 +3521,7 @@ func _refresh_piles(view: Dictionary) -> void:
 		var discard_col := VBoxContainer.new()
 		discard_col.add_theme_constant_override("separation", 4)
 		var info_label := _label("", 21, true)
-		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 28)
+		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 108)
 		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		discard_col.add_child(info_label)
 		discard_view.disabled = true
@@ -3453,11 +3537,16 @@ func _refresh_piles(view: Dictionary) -> void:
 		# v1.15: slim ring gauge floating in the gap above the
 		# piles (centred on the pair via a negative-offset holder
 		# in the deck column); no bar, no sentence.
+		# v1.20 unified gauge+dynamite, larger, separate from cards:
+		# holder reserves its space above the piles; dotted line
+		# (no arrowhead) connects it to the draw deck top.
 		var gauge_holder := Control.new()
-		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 28)
+		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 108)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var gauge := EKKittenGauge.new(Vector2(150, 132))
-		gauge.position = Vector2(PILE_SIZE.x - 62.0, -58)
+		var gauge := EKKittenGauge.new(Vector2(176, 214))
+		gauge.position = Vector2(PILE_SIZE.x - 79.0, -106)
+		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 150.0 - gauge.position.y)
+		gauge.show_caption = false # top ribbons sit right above
 		gauge.z_index = 5
 		gauge_holder.add_child(gauge)
 		draw_col.add_child(gauge_holder)
@@ -6287,26 +6376,10 @@ func run_smoke() -> bool:
 			% [gauge_r, deck_r])
 	if absf(deck_r.get_center().y - disc_r.get_center().y) > 6.0:
 		failures.append("v1.11 piles not level")
-	# Arrow v1.12: tail at PREVIOUS player, tip on CURRENT player.
+	# v1.20: no turn arrow in game view (halo marks current).
 	_update_game_arrow()
-	var cur_pid := engine.state.current_player_id()
-	var nxt_pid := engine.state.previous_player_id()
-	if not _game_arrow.segment_mode or not _game_arrow.visible:
-		failures.append("v1.11 game arrow not in segment mode")
-	else:
-		var pa_c: Vector2 = (_player_widgets[nxt_pid]["panel"]
-			as Control).get_global_rect().get_center()
-		var pb_c: Vector2 = (_player_widgets[cur_pid]["panel"]
-			as Control).get_global_rect().get_center()
-		var seg_dir := (_game_arrow.seg_to - _game_arrow.seg_from) \
-			.normalized()
-		if seg_dir.dot((pb_c - pa_c).normalized()) < 0.95:
-			failures.append("v1.12 arrow does not point prev->current")
-		if _game_arrow.seg_to.distance_to(pb_c) > 95.0:
-			failures.append("v1.12 arrow tip far from current seat: %f"
-				% _game_arrow.seg_to.distance_to(pb_c))
-		if _game_arrow.seg_from.distance_to(pa_c) > 95.0:
-			failures.append("v1.12 arrow tail far from previous seat")
+	if _game_arrow.visible:
+		failures.append("v1.20 game arrow should be hidden")
 	# Fan rows: 8->1, 14->2, 20->3, targets carry their row.
 	if _fan_rows(8) != 1 or _fan_rows(14) != 2 or _fan_rows(20) != 3:
 		failures.append("v1.11 fan row counts wrong")
@@ -6593,7 +6666,16 @@ func run_smoke() -> bool:
 	if av_btn == null or av_btn.custom_minimum_size.y < 64.0:
 		failures.append("v1.18 avatar picker missing/small")
 	else:
-		av_btn.pressed.emit()
+		var tap_down := InputEventMouseButton.new()
+		tap_down.button_index = MOUSE_BUTTON_LEFT
+		tap_down.pressed = true
+		tap_down.position = Vector2(40, 40)
+		_on_slot_avatar_input(tap_down, 0)
+		var tap_up := InputEventMouseButton.new()
+		tap_up.button_index = MOUSE_BUTTON_LEFT
+		tap_up.pressed = false
+		tap_up.position = Vector2(40, 40)
+		_on_slot_avatar_input(tap_up, 0)
 		if _slot_avatars[0] != (av_before + 1) % EKCatAvatar.AVATAR_COUNT:
 			failures.append("v1.18 avatar tap did not cycle")
 		if int(_menu_configs()[0].get("avatar", -1)) != _slot_avatars[0]:
@@ -6826,6 +6908,52 @@ func run_smoke() -> bool:
 	if blink0 <= blink_far:
 		failures.append("v1.19 blink pulse not sequential")
 	probe.queue_free()
+	# --- v1.20 halo turn, unified hot dynamite gauge, avatar picker.
+	var gauge_probe := EKKittenGauge.new(Vector2(176, 214))
+	add_child(gauge_probe)
+	gauge_probe.set_percent(8, "٪۸")
+	var heat_low := gauge_probe.heat_level()
+	var sparks_low := gauge_probe.spark_count()
+	gauge_probe.set_percent(65, "٪۶۵")
+	if gauge_probe.heat_level() <= heat_low or gauge_probe.spark_count() <= sparks_low:
+		failures.append("v1.20 dynamite does not get hotter/sparkier")
+	gauge_probe.queue_free()
+	_show_menu()
+	await get_tree().process_frame
+	_open_avatar_picker(0)
+	await get_tree().process_frame
+	if not _avatar_picker_overlay.visible:
+		failures.append("v1.20 avatar picker did not open")
+	_pick_avatar(0, 7)
+	if _slot_avatars[0] != 7 or _avatar_picker_overlay.visible:
+		failures.append("v1.20 avatar pick failed")
+	if int(_menu_configs()[0].get("avatar", -1)) != 7:
+		failures.append("v1.20 picked avatar not in configs")
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_refresh()
+	await get_tree().process_frame
+	if _game_arrow != null and _game_arrow.visible:
+		failures.append("v1.20 turn arrow visible in game view")
+	var halo_ok := false
+	var avatar_big := false
+	for w in _player_widgets:
+		var av20: EKCatAvatar = w["avatar"]
+		if av20.custom_minimum_size.x >= 80.0:
+			avatar_big = true
+		if av20.highlighted:
+			halo_ok = true
+	if not avatar_big:
+		failures.append("v1.20 top avatars not larger")
+	if not halo_ok:
+		failures.append("v1.20 current-player halo missing")
+	var game_gauge: EKKittenGauge = _pile_widgets.get("gauge")
+	if game_gauge == null or game_gauge.connector_to == Vector2.ZERO:
+		failures.append("v1.20 dotted gauge connector missing")
+	elif game_gauge.get_global_rect().intersects(
+			(_pile_widgets["draw_view"] as Control).get_global_rect()):
+		failures.append("v1.20 gauge overlaps draw deck")
 	# --- v1.16 official style + overlay watchdog.
 	if get_node_or_null("party_background") == null:
 		failures.append("v1.16 party wood background missing")

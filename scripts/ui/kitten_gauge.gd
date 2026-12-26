@@ -1,12 +1,24 @@
 class_name EKKittenGauge
 extends Control
-## v1.17 refined dark-brass speedometer kitten-chance gauge.
+## v1.20 unified bomb gauge: speedometer dial integrated on a
+## dynamite bundle as ONE object, separate from the cards.
+## Higher percent = hotter/redder dynamite, more sparks and glow.
+## A subtle dotted line (no arrowhead) connects it to the draw deck.
 
 var percent := 0
+## Point (in this control's local coords) the dotted line runs to —
+## the draw-deck top. Vector2.ZERO disables the connector.
+var connector_to := Vector2.ZERO
+var show_caption := true:
+	set(v):
+		show_caption = v
+		if _caption != null:
+			_caption.visible = v
 var _label: Label
 var _caption: Label
+var _t := 0.0
 
-func _init(p_size := Vector2(150, 132)) -> void:
+func _init(p_size := Vector2(196, 236)) -> void:
 	custom_minimum_size = p_size
 	size = p_size
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -14,22 +26,22 @@ func _init(p_size := Vector2(150, 132)) -> void:
 	_caption.text = "شانس گربه"
 	_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_caption.text_direction = Control.TEXT_DIRECTION_RTL
-	_caption.add_theme_font_size_override("font_size", 17)
-	_caption.add_theme_color_override("font_color", Color(0.85, 0.72, 0.45))
+	_caption.add_theme_font_size_override("font_size", 19)
+	_caption.add_theme_color_override("font_color", Color(0.88, 0.74, 0.46))
 	_caption.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	_caption.offset_top = 0
-	_caption.offset_bottom = 24
+	_caption.offset_bottom = 26
 	_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_caption)
 	_label = Label.new()
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_label.text_direction = Control.TEXT_DIRECTION_RTL
-	_label.add_theme_font_size_override("font_size", 25)
-	_label.add_theme_color_override("font_color", Color(0.94, 0.89, 0.78))
+	_label.add_theme_font_size_override("font_size", 27)
+	_label.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
 	_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	_label.offset_top = -34
-	_label.offset_bottom = 0
+	_label.offset_top = -52
+	_label.offset_bottom = -14
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_label)
 	set_percent(0, "٪۰")
@@ -40,36 +52,122 @@ func set_percent(p: int, fa_text: String) -> void:
 		_label.text = fa_text
 	queue_redraw()
 
+## 0 = cold, 1 = red-hot (full heat by ~70%).
+func heat_level() -> float:
+	return clampf(float(percent) / 70.0, 0.0, 1.0)
+
+func spark_count() -> int:
+	return int(round(heat_level() * 14.0))
+
 func danger_color() -> Color:
 	var t := clampf(float(percent) / 55.0, 0.0, 1.0)
-	return Color(0.25, 0.55, 0.35).lerp(Color(0.70, 0.16, 0.12), t)
+	return Color(0.25, 0.55, 0.35).lerp(Color(0.78, 0.16, 0.10), t)
+
+func _process(delta: float) -> void:
+	# Animate sparks/glow only when hot enough to matter (POCO-cheap).
+	if percent >= 20 and is_visible_in_tree():
+		_t += delta
+		queue_redraw()
 
 func _draw() -> void:
-	var c := Vector2(size.x * 0.5, size.y * 0.58)
-	var r := minf(size.x, size.y) * 0.42
-	if r < 20.0:
+	var heat := heat_level()
+	var cx := size.x * 0.5
+	var dial_c := Vector2(cx, size.y * 0.40)
+	var r := minf(size.x, size.y) * 0.27
+	if r < 24.0:
 		return
-	draw_circle(c + Vector2(0, 5), r + 7.0, Color(0, 0, 0, 0.25))
-	draw_circle(c, r + 6.0, Color(0.08, 0.06, 0.045))
-	draw_arc(c, r + 6.0, 0, TAU, 64, Color(0.78, 0.62, 0.32), 3.5, true)
-	# Zones: 210deg sweep from lower-left to lower-right.
+	# Dotted connector to the draw deck — dots only, NO arrowhead.
+	if connector_to != Vector2.ZERO:
+		var from := Vector2(cx, size.y - 6.0)
+		var dist := from.distance_to(connector_to)
+		var steps := maxi(2, int(dist / 15.0))
+		for i in range(1, steps):
+			var p := from.lerp(connector_to, float(i) / float(steps))
+			draw_circle(p, 3.2, Color(0.85, 0.70, 0.42, 0.75))
+	# Heat glow behind the whole unified object.
+	if heat > 0.05:
+		for i in 3:
+			var gr := r * (1.55 - float(i) * 0.28)
+			draw_circle(Vector2(cx, size.y * 0.52), gr,
+				Color(1.0, 0.38, 0.10, 0.10 * heat * (1.0 - float(i) * 0.25)))
+	# Dynamite bundle: three sticks forming the base; the dial sits
+	# on them so gauge + dynamite read as one natural object.
+	var stick_top := dial_c.y + r * 0.42
+	var stick_bottom := size.y - 10.0
+	var stick_w := size.x * 0.20
+	var cold := Color(0.45, 0.16, 0.12)
+	var hot := Color(0.92, 0.30, 0.10)
+	var stick_col := cold.lerp(hot, heat)
+	for i in 3:
+		var x := cx + float(i - 1) * (stick_w + 5.0) - stick_w * 0.5
+		var rect := Rect2(x, stick_top, stick_w, stick_bottom - stick_top)
+		draw_rect(rect, Color(0, 0, 0, 0.25))
+		rect.position.y -= 3.0
+		draw_rect(rect, stick_col)
+		# Rounded cap + highlight + heat core.
+		draw_circle(Vector2(x + stick_w * 0.5, rect.position.y + 2.0),
+			stick_w * 0.5, stick_col.lightened(0.12))
+		draw_rect(Rect2(x + 3.0, rect.position.y + 6.0, 5.0,
+			rect.size.y - 12.0), Color(1, 1, 1, 0.16))
+		if heat > 0.25:
+			draw_rect(Rect2(x + stick_w * 0.32, rect.position.y + 10.0,
+				stick_w * 0.36, rect.size.y - 20.0),
+				Color(1.0, 0.55, 0.15, 0.35 * heat))
+	# Brass bands tying the bundle together.
+	for fy in [0.30, 0.78]:
+		var by := lerpf(stick_top, stick_bottom, fy)
+		draw_rect(Rect2(cx - stick_w * 1.62, by, stick_w * 3.24, 13.0),
+			Color(0.62, 0.47, 0.24))
+		draw_rect(Rect2(cx - stick_w * 1.62, by, stick_w * 3.24, 3.0),
+			Color(0.88, 0.72, 0.42))
+	# Dial integrated on top of the bundle.
+	draw_circle(dial_c + Vector2(0, 5), r + 7.0, Color(0, 0, 0, 0.28))
+	draw_circle(dial_c, r + 6.0, Color(0.09, 0.06, 0.045))
+	draw_arc(dial_c, r + 6.0, 0, TAU, 64,
+		Color(0.85, 0.45, 0.20).lerp(Color(1.0, 0.55, 0.15), heat)
+			if heat > 0.55 else Color(0.78, 0.62, 0.32), 4.0, true)
 	var start := PI * 0.78
 	var sweep := PI * 1.44
-	var zones := [[0.0, 0.45, Color(0.25, 0.55, 0.35)], [0.45, 0.75, Color(0.80, 0.62, 0.25)], [0.75, 1.0, Color(0.70, 0.16, 0.12)]]
+	var zones := [[0.0, 0.45, Color(0.25, 0.55, 0.35)],
+		[0.45, 0.75, Color(0.82, 0.62, 0.25)],
+		[0.75, 1.0, Color(0.78, 0.16, 0.10)]]
 	for z in zones:
-		draw_arc(c, r - 8.0, start + sweep * float(z[0]), start + sweep * float(z[1]), 32, z[2] as Color, 15.0, true)
+		draw_arc(dial_c, r - 9.0, start + sweep * float(z[0]),
+			start + sweep * float(z[1]), 32, z[2] as Color, 16.0, true)
 	for i in 11:
 		var a := start + sweep * float(i) / 10.0
-		var p1 := c + Vector2(cos(a), sin(a)) * (r - 20.0)
-		var p2 := c + Vector2(cos(a), sin(a)) * (r - 13.0)
-		draw_line(p1, p2, Color(0.85, 0.72, 0.45, 0.8), 2.5, true)
+		var p1 := dial_c + Vector2(cos(a), sin(a)) * (r - 22.0)
+		var p2 := dial_c + Vector2(cos(a), sin(a)) * (r - 14.0)
+		draw_line(p1, p2, Color(0.88, 0.74, 0.46, 0.85), 2.5, true)
 	var na := start + sweep * float(percent) / 100.0
-	var tip := c + Vector2(cos(na), sin(na)) * (r - 18.0)
-	var side := Vector2(-sin(na), cos(na)) * 6.0
-	draw_colored_polygon(PackedVector2Array([tip, c + side, c - side]), Color(0.78, 0.62, 0.32))
-	draw_circle(c, 10.0, Color(0.78, 0.62, 0.32))
-	draw_circle(c, 4.5, Color(1, 1, 1))
-	# Percent plate.
-	var plate := Rect2(c.x - 42, size.y - 36, 84, 34)
+	var tip := dial_c + Vector2(cos(na), sin(na)) * (r - 20.0)
+	var side := Vector2(-sin(na), cos(na)) * 6.5
+	draw_colored_polygon(PackedVector2Array([tip, dial_c + side,
+		dial_c - side]), Color(0.88, 0.68, 0.34))
+	draw_circle(dial_c, 10.5, Color(0.82, 0.65, 0.33))
+	draw_circle(dial_c, 4.5, Color(1, 1, 1))
+	# Fuse curling from the bundle top beside the dial, sparking
+	# harder as percent rises.
+	var fuse_base := Vector2(cx + stick_w * 1.45, stick_top + 4.0)
+	var fuse_pts := PackedVector2Array()
+	for i in 13:
+		var t := float(i) / 12.0
+		fuse_pts.append(fuse_base + Vector2(
+			sin(t * PI * 1.4) * 14.0 + t * 16.0, -t * r * 0.95))
+	draw_polyline(fuse_pts, Color(0.55, 0.42, 0.28), 4.5, true)
+	var fuse_tip := fuse_pts[fuse_pts.size() - 1]
+	var sparks := spark_count()
+	for i in sparks:
+		var ang := _t * (2.2 + float(i % 5) * 0.7) + float(i) * 2.399
+		var rad := 6.0 + fmod(_t * 26.0 + float(i) * 7.0, 20.0)
+		var sp := fuse_tip + Vector2(cos(ang), sin(ang)) * rad
+		draw_line(fuse_tip, sp, Color(1.0, 0.72, 0.25, 0.85), 2.2, true)
+		draw_circle(sp, 2.6, Color(1.0, 0.85, 0.45))
+	if sparks > 0:
+		draw_circle(fuse_tip, 5.0 + heat * 4.0, Color(1.0, 0.62, 0.18, 0.9))
+		draw_circle(fuse_tip, 2.6, Color(1.0, 0.92, 0.70))
+	# Percent plate across the bundle.
+	var plate := Rect2(cx - 42, size.y - 54, 84, 40)
 	draw_rect(plate, Color(0.09, 0.06, 0.04, 0.96))
-	draw_rect(plate, Color(0.78, 0.62, 0.32), false, 2.5)
+	draw_rect(plate, Color(0.78, 0.62, 0.32).lerp(
+		Color(1.0, 0.45, 0.15), heat), false, 2.5)
