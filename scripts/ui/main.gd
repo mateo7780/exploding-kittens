@@ -14,7 +14,7 @@ extends Control
 ## Fixed reaction window: identical duration after every card play,
 ## regardless of who holds a Nope, and it never closes early — that is
 ## what stops the window itself leaking who has a Nope.
-const PENDING_WINDOW_MS := 4000
+const PENDING_WINDOW_MS := 3000
 ## v1.5 touch intent (Hosein): NO hold timer. Pulling a card up this
 ## far picks it up instantly; then sideways drag reorders it.
 ## Sideways slides before pickup only browse/enlarge.
@@ -83,6 +83,20 @@ const DRAW_SUSPENSE_SEC := 0.75
 var _peek_open := false # hand visible only while edge anchor held
 var _anchor_touch_index := -1
 var _anchor_mouse := false
+# --- v1.8: real multitouch everywhere. Godot emulates mouse events
+# from the FIRST touch only, so while one finger is held (peek anchor,
+# a button, a seat card...) every other finger used to be dead. The
+# first touch keeps driving Controls through that emulation exactly as
+# before; every additional touch is routed here by its touch index:
+# peek anchor, fan browse/pickup/reorder/play, deck pull, buttons in
+# every overlay/menu/table seat, the defuse slider, seat-card drags,
+# menu scroll, option buttons and name fields. Gesture owners are
+# touch indices; MOUSE_OWNER is the emulated-mouse/desktop pointer.
+const MOUSE_OWNER := -2
+const EMULATED_DEVICE := -2 # InputEvent device id for emulated events
+var _active_touches: Dictionary = {} # touch index -> Vector2 position
+var _emulated_touch_index := -1 # first touch: Godot's mouse source
+var _touch_gestures: Dictionary = {} # index -> manual gesture dict
 var _peek_frame: PanelContainer # public coloured frame while hand open
 var _peek_frame_label: Label
 var _peek_prompt: PanelContainer
@@ -102,6 +116,21 @@ var _explosion_overlay: Control
 var _explosion_box: VBoxContainer
 var _pending_explosion: Dictionary = {}
 var _explosion_time_left := 0.0
+# --- v1.9 table stage (Hosein): phone centre-table, no popup/guide
+# text, only a draining bar. Pressing your own coloured circle stops
+# the 3s reaction bar and starts a 4s claim timer to draw out and
+# play your Nope (hand opens identically for a bluff, peek-anchor
+# gated); expiry resolves the original action. Favor victim: shown
+# on the table, hand hidden until their finger opens it, 5s to give
+# a card or the engine gives a random one.
+const NOPE_CLAIM_SEC := 4.0
+const STEAL_GIVE_SEC := 5.0
+var _claim_pid := -1 # player who pressed their circle (claim timer)
+var _claim_time_left := 0.0
+var _steal_pid := -1 # Favor victim on the 5s give timer
+var _steal_time_left := 0.0
+var _steal_opened := false # victim pressed own circle: private hand
+var _stage_bar: ProgressBar # top draining bar (claim / steal)
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
@@ -134,6 +163,7 @@ var _desc_label: Label
 var _play_button: Button
 var _draw_button: Button
 var _give_banner: PanelContainer
+var _draw_hint: Label
 var _give_label: Label
 # --- overlays (dim + centre box rebuilt on refresh)
 var _cover_overlay: Control
@@ -347,6 +377,72 @@ func _setup_screenshot_state(state_name: String) -> void:
 			_kitten_overlay.visible = false
 			_start_defuse_timer(0)
 			_defuse_time_left = 4.2
+		"largehand":
+			# v1.8: 14-card hand, peek anchor held, browsing middle.
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261226, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			_cover_mode = ""
+			viewer_id = 0
+			var big: Array = []
+			var types := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
+				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
+				EKCard.CAT_CARD, EKCard.CAT_CARD, EKCard.ATTACK,
+				EKCard.SKIP, EKCard.FAVOR, EKCard.NOPE,
+				EKCard.SHUFFLE, EKCard.DEFUSE]
+			for i in types.size():
+				big.append(EKCard.new(1001 + i, String(types[i]),
+					1 if String(types[i]) == EKCard.CAT_CARD else 0))
+			engine.state.player_by_id(0).hand = big
+			_hand_order[0] = []
+			for i in types.size():
+				_hand_order[0].append(1001 + i)
+			_sig_hand = ""
+			_sig_piles = ""
+			_peek_anchor_down()
+			_refresh()
+			await get_tree().create_timer(0.4).timeout
+			for cid in _fan_targets.keys():
+				var cvb = _hand_views.get(cid)
+				if cvb != null and is_instance_valid(cvb):
+					cvb.position = _fan_targets[cid]["pos"]
+					cvb.rotation_degrees = float(_fan_targets[cid]["rot"])
+			_fan_press(_card_centre_global(1001), _card_in_hand(1001))
+			_fan_motion(_card_centre_global(1007), Vector2(300, 0))
+		"tablepending", "claim", "steal":
+			# v1.9 table stage: bar + coloured circles, claim, steal.
+			fast_mode = false
+			start_game(_table_demo_configs(), 20261226,
+				PENDING_WINDOW_MS, "table", [0, 1, 2, 3])
+			engine.state.play_order = [0, 1, 2, 3]
+			engine.state.current_pos = 0
+			# Give player 1 a Nope and player 0 a Favor to play.
+			engine.state.player_by_id(1).hand.append(
+				EKCard.new(960, EKCard.NOPE, 0))
+			engine.state.player_by_id(0).hand.append(
+				EKCard.new(961, EKCard.FAVOR, 0))
+			_sig_hand = ""
+			apply_ui_action({"type": "play_card", "player_id": 0,
+				"card_id": 961})
+			if state_name == "claim":
+				press_nope_button(1)
+				_claim_time_left = 2.6
+				_peek_anchor_down()
+			elif state_name == "steal":
+				# Resolve favor, choose victim 1: steal bar starts.
+				engine.advance_time(100000)
+				_drain_events_to_log()
+				_refresh()
+				_drive()
+				var acting := engine.acting_player_id()
+				apply_ui_action({"type": "choose_target",
+					"player_id": acting, "target_id": 1})
+				_steal_time_left = 3.4
+				_refresh_table()
 		"explosion":
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
@@ -711,6 +807,34 @@ func _build_v17_nodes() -> void:
 	_defuse_target.add_child(dbox)
 	_defuse_target.visible = false
 	add_child(_defuse_target)
+	# v1.9: the only timer UI in claim/steal private view: one
+	# draining bar across the top, no popup, no guide text.
+	_stage_bar = ProgressBar.new()
+	_stage_bar.show_percentage = false
+	_stage_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_bar.z_index = 350
+	_stage_bar.z_as_relative = false
+	_stage_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_stage_bar.offset_left = 18
+	_stage_bar.offset_right = -18
+	_stage_bar.offset_top = 10
+	_stage_bar.offset_bottom = 38
+	_stage_bar.visible = false
+	_style_bar(_stage_bar)
+	add_child(_stage_bar)
+
+
+## Draining timer bar: bright fill on a dark track (v1.9: the bar
+## is the whole timer UI, so it must read at a glance).
+func _style_bar(bar: ProgressBar) -> void:
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.08, 0.08, 0.10, 0.85)
+	bg.set_corner_radius_all(10)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(1.0, 0.45, 0.15)
+	fill.set_corner_radius_all(10)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fill)
 
 
 func _full_rect(c: Control) -> void:
@@ -1008,6 +1132,7 @@ func _build_game() -> void:
 	_hand_box.custom_minimum_size = Vector2(0, 300)
 	_hand_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_hand_box.clip_contents = false
+	_hand_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hand_box.resized.connect(_layout_fan)
 	box.add_child(_hand_box)
 
@@ -1025,9 +1150,9 @@ func _build_game() -> void:
 	# v1.4: no big «کارت بکش» button — drawing is pulling the top card
 	# off the deck toward your own hand (short tap on the deck works too).
 	_draw_button = null
-	var draw_hint := _label("🃏 برای کشیدن، کارت روی دسته را\nبه سمت دستت بکش 👇", 19, true)
-	draw_hint.custom_minimum_size = Vector2(300, 0)
-	actions.add_child(draw_hint)
+	_draw_hint = _label("🃏 برای کشیدن، کارت روی دسته را\nبه سمت دستت بکش 👇", 19, true)
+	_draw_hint.custom_minimum_size = Vector2(300, 0)
+	actions.add_child(_draw_hint)
 	box.add_child(actions)
 
 	# Favor give-card banner: sits above the hand, does not block card taps.
@@ -1190,41 +1315,66 @@ func _update_seating_preview() -> void:
 ## card — the engine's play order was fixed at game start.
 func _on_seat_card_input(event: InputEvent, pid: int, card: Control,
 		in_game: bool) -> void:
-	if in_game and not _edit_layout:
-		return
-	var view_size := get_viewport_rect().size
-	if view_size.x < 100.0:
-		view_size = Vector2(720, 1280)
+	# Emulated-mouse finger only; other fingers arrive via the v1.8
+	# touch router and must not be hijacked by this pointer.
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if mb.pressed:
-			_seat_drag = {"pid": pid, "in_game": in_game,
-				"grab": mb.global_position - (card.position + card.size * 0.5)}
-			card.z_index = 300
-			card.scale = Vector2(1.07, 1.07)
-		elif not _seat_drag.is_empty() and int(_seat_drag["pid"]) == pid:
-			_seat_drag = {}
-			card.z_index = 0
-			var tween := create_tween()
-			tween.tween_property(card, "scale", Vector2.ONE, 0.18) \
-				.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			_click()
-			if not in_game:
-				_rebuild_seating() # refresh order badges/rotation
-	elif event is InputEventMouseMotion and not _seat_drag.is_empty() \
-			and int(_seat_drag["pid"]) == pid:
-		var mm := event as InputEventMouseMotion
-		var centre_px: Vector2 = mm.global_position - _seat_drag["grab"]
-		var pos := Vector2(centre_px.x / view_size.x,
-			centre_px.y / view_size.y)
-		_move_seat_to(pid, pos)
-		_place_seat_card(card, pid, view_size, card.size)
-		if in_game:
-			_update_table_arrow()
+			_seat_press(mb.global_position, pid, card, in_game, MOUSE_OWNER)
 		else:
-			_update_seating_preview()
+			_seat_release(pid, card, in_game, MOUSE_OWNER)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		_seat_motion(mm.global_position, pid, card, in_game, MOUSE_OWNER)
+
+
+func _seat_press(pos: Vector2, pid: int, card: Control, in_game: bool,
+		owner: int) -> void:
+	if in_game and not _edit_layout:
+		return
+	if not _seat_drag.is_empty():
+		return # one seat card at a time; extra fingers cannot hijack
+	_seat_drag = {"pid": pid, "in_game": in_game, "owner": owner,
+		"grab": pos - (card.position + card.size * 0.5)}
+	card.z_index = 300
+	card.scale = Vector2(1.07, 1.07)
+
+
+func _seat_motion(pos: Vector2, pid: int, card: Control, in_game: bool,
+		owner: int) -> void:
+	if _seat_drag.is_empty() or int(_seat_drag["pid"]) != pid \
+			or int(_seat_drag.get("owner", MOUSE_OWNER)) != owner:
+		return
+	var view_size := get_viewport_rect().size
+	if view_size.x < 100.0:
+		view_size = Vector2(720, 1280)
+	var centre_px: Vector2 = pos - _seat_drag["grab"]
+	var norm := Vector2(centre_px.x / view_size.x,
+		centre_px.y / view_size.y)
+	_move_seat_to(pid, norm)
+	_place_seat_card(card, pid, view_size, card.size)
+	if in_game:
+		_update_table_arrow()
+	else:
+		_update_seating_preview()
+
+
+func _seat_release(pid: int, card: Control, in_game: bool,
+		owner: int) -> void:
+	if _seat_drag.is_empty() or int(_seat_drag["pid"]) != pid \
+			or int(_seat_drag.get("owner", MOUSE_OWNER)) != owner:
+		return
+	_seat_drag = {}
+	if card != null and is_instance_valid(card):
+		card.z_index = 0
+		var tween := create_tween()
+		tween.tween_property(card, "scale", Vector2.ONE, 0.18) \
+			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_click()
+	if not in_game:
+		_rebuild_seating() # refresh order badges/rotation
 
 
 func _on_seat_tapped(seat_idx: int) -> void:
@@ -1269,22 +1419,37 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(info)
 	if in_game:
-		var nope := _big_button("🚫 نه! — %s" % String(configs[pid].get("name", "")),
-			Color(0.75, 0.10, 0.35))
-		nope.custom_minimum_size = Vector2(0, 56)
-		nope.add_theme_font_size_override("font_size", 23)
-		# Always looks active, whoever holds a Nope: the check is secret.
+		# v1.9: per-player coloured circle identifies who pressed.
+		# Always looks active, whoever holds a Nope: check is secret.
+		var nope := _big_button("🚫", EKTableLayout.color_for(pid))
+		nope.custom_minimum_size = Vector2(64, 64)
+		nope.add_theme_font_size_override("font_size", 30)
+		for state_name in ["normal", "hover", "pressed", "focus"]:
+			var csb := StyleBoxFlat.new()
+			csb.bg_color = EKTableLayout.color_for(pid).darkened(
+				0.18 if state_name == "pressed" else 0.0)
+			csb.set_corner_radius_all(32)
+			csb.set_border_width_all(4)
+			csb.border_color = Color(1, 1, 1, 0.85)
+			nope.add_theme_stylebox_override(state_name, csb)
 		# In edit-layout mode it must not swallow the drag.
 		nope.mouse_filter = Control.MOUSE_FILTER_IGNORE if _edit_layout \
 			else Control.MOUSE_FILTER_STOP
 		nope.pressed.connect(func() -> void: press_nope_button(pid))
-		box.add_child(nope)
+		var centre_row := CenterContainer.new()
+		centre_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		centre_row.add_child(nope)
+		box.add_child(centre_row)
 		root.set_meta("nope", nope)
 	else:
 		info.text = "✋ بکش و جابه‌جا کن"
 	root.set_meta("panel", panel)
 	root.set_meta("info", info)
 	root.set_meta("name_label", name_label)
+	# v1.8: lets the multitouch router drag this card with a second
+	# finger (gui_input only ever sees the emulated-mouse finger).
+	root.set_meta("seat_pid", pid)
+	root.set_meta("seat_in_game", in_game)
 	return root
 
 
@@ -1344,6 +1509,7 @@ func _rebuild_table() -> void:
 	_table_bar = ProgressBar.new()
 	_table_bar.custom_minimum_size = Vector2(0, 24)
 	_table_bar.show_percentage = false
+	_style_bar(_table_bar)
 	centre.add_child(_table_bar)
 	_table_countdown_label = _label("", 38, true)
 	centre.add_child(_table_countdown_label)
@@ -1425,7 +1591,12 @@ func _refresh_table() -> void:
 		else:
 			(w["root"] as Control).modulate = Color.WHITE
 		var sb := _panel_style(color)
-		if pid == current and player.is_alive \
+		if pid == _steal_pid and player.is_alive:
+			sb.set_border_width_all(8)
+			sb.border_color = Color(1.0, 0.35, 0.25)
+			sb.shadow_color = Color(1.0, 0.35, 0.25, 0.7)
+			sb.shadow_size = 16
+		elif pid == current and player.is_alive \
 				and st.phase == EKGameState.PHASE_PLAY:
 			sb.set_border_width_all(7)
 			sb.border_color = Color(1.0, 0.85, 0.25)
@@ -1456,34 +1627,22 @@ func _refresh_table() -> void:
 		cv.disabled = true
 		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_table_card_holder.add_child(cv)
-		_table_center_label.text = "%s «%s» بازی کرد%s\n🚫 فرصت واکنش — هرکس «نه!» دارد دکمهٔ خودش را بزند" % [
-			player_label(int(p["played_by"])), EKCardCatalog.fa_name(card),
-			" (فعلاً خنثی شده)" if bool(p["is_noped"]) else ""]
+		_table_center_label.text = "" # v1.9: bar only, no guide text
 		_table_bar.visible = true
-		_table_countdown_label.visible = true
+		_table_countdown_label.visible = false
 		_table_bar.max_value = maxi(1, int(p["expires_at_ms"]) - int(p["started_at_ms"]))
 		_table_bar.value = maxi(0, int(p["expires_at_ms"]) - engine.now_ms)
 	else:
-		_table_bar.visible = false
 		_table_countdown_label.visible = false
 		var acting := engine.acting_player_id()
-		var prompt := ""
-		match st.stage:
-			EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
-				prompt = "🙏 %s گوشی را بردارد و خصوصی یک کارت انتخاب کند" % player_label(acting)
-			EKGameState.STAGE_CHOOSE_FAVOR_TARGET, EKGameState.STAGE_CHOOSE_STEAL_TARGET:
-				prompt = "🎯 %s گوشی را بردارد و هدف را انتخاب کند" % player_label(acting)
-			EKGameState.STAGE_VIEWING_FUTURE:
-				prompt = "🔮 %s گوشی را بردارد و آینده را ببیند" % player_label(acting)
-			EKGameState.STAGE_DEFUSE:
-				prompt = "💥 %s گربهٔ انفجاری کشید و خنثی می‌کند" % player_label(acting)
-			_:
-				# Arrow + highlight show whose turn; button names them.
-				prompt = "📱 گوشی را بردار"
-				if engine.owed_turns() > 1:
-					prompt += " (⚔️×%s)" % fa_num(engine.owed_turns())
-		_table_center_label.text = prompt
-		if acting >= 0:
+		# v1.9: no guide text on the table stage. Steal victim is
+		# shown by their highlighted profile + draining bar only.
+		_table_center_label.text = ""
+		_table_bar.visible = _steal_pid >= 0 and not _steal_opened
+		if _table_bar.visible:
+			_table_bar.max_value = STEAL_GIVE_SEC
+			_table_bar.value = maxf(0.0, _steal_time_left)
+		if acting >= 0 and _steal_pid < 0:
 			var pickup := _big_button("📱 من %s هستم" % player_label(acting),
 				EKTableLayout.color_for(acting).darkened(0.15))
 			pickup.pressed.connect(func() -> void: _pick_up_phone(acting))
@@ -1588,8 +1747,38 @@ func press_nope_button(pid: int) -> bool:
 		var tween := create_tween()
 		tween.tween_property(btn, "scale", Vector2(1.14, 1.14), 0.09)
 		tween.tween_property(btn, "scale", Vector2.ONE, 0.13)
+	# v1.9 steal: victim pressing their own circle opens their hand
+	# privately (peek-anchor gated); the 5s bar keeps draining.
+	if game_mode == "table" and _steal_pid == pid and not _steal_opened:
+		_close_peek() # hand hidden until the anchor finger is placed
+		_steal_opened = true
+		table_public = false
+		_picked_up_for = pid
+		viewer_id = pid
+		_table_panel.visible = false
+		_game_panel.visible = true
+		_sig_overlays = ""
+		_refresh()
+		return true
 	if engine == null or not engine.pending_open():
 		return false
+	# v1.9 claim: first circle press stops the reaction bar and
+	# starts that player's 4s timer to play their Nope. Identical
+	# for a bluff (hand opens the same; expiry resolves the action).
+	if game_mode == "table" and is_human(pid):
+		if _claim_pid >= 0:
+			return false # someone already claimed this window
+		_close_peek()
+		_claim_pid = pid
+		_claim_time_left = NOPE_CLAIM_SEC
+		table_public = false
+		_picked_up_for = pid
+		viewer_id = pid
+		_table_panel.visible = false
+		_game_panel.visible = true
+		_sig_overlays = ""
+		_refresh()
+		return _can_nope(pid)
 	for m in engine.legal_moves(pid):
 		if String(m.get("type", "")) == "play_nope":
 			var result := engine.apply_action(m)
@@ -1607,8 +1796,69 @@ func press_nope_button(pid: int) -> bool:
 
 # --------------------------------------------------------------- game flow
 
+## v1.9 claim expiry: the Nope was not played in time, so the
+## original action resolves now (pending window force-closed).
+func _claim_expired() -> void:
+	_claim_pid = -1
+	_claim_time_left = 0.0
+	_close_peek()
+	if engine != null and engine.pending_open():
+		engine.advance_time(100000)
+		_drain_events_to_log()
+	selected_ids.clear()
+	if game_mode == "table":
+		_return_to_table()
+	_refresh()
+	_drive()
+
+
+## v1.9 steal expiry: victim gave nothing in 5s, engine gives a
+## random card from their hand to the thief.
+func _steal_expired() -> void:
+	var pid := _steal_pid
+	_steal_pid = -1
+	_steal_time_left = 0.0
+	_steal_opened = false
+	_close_peek()
+	if engine == null or pid < 0:
+		return
+	var moves: Array = []
+	for m in engine.legal_moves(pid):
+		if String(m.get("type", "")) == "give_card":
+			moves.append(m)
+	if not moves.is_empty():
+		apply_ui_action(moves[randi() % moves.size()])
+	else:
+		_refresh()
+		_drive()
+
+
+## Start the steal timer when a human Favor victim must give a card
+## in table mode. Phone stays centre-table; victim shown, hand hidden.
+func _maybe_start_steal() -> void:
+	if game_mode != "table" or engine == null or _steal_pid >= 0:
+		return
+	if engine.state.stage != EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		return
+	var acting := engine.acting_player_id()
+	if acting < 0 or not is_human(acting):
+		return
+	_steal_pid = acting
+	_steal_time_left = STEAL_GIVE_SEC
+	_steal_opened = false
+	if not table_public:
+		_return_to_table()
+	else:
+		_rebuild_table()
+
+
 func _show_menu() -> void:
 	_generation += 1
+	_claim_pid = -1
+	_steal_pid = -1
+	_steal_opened = false
+	if _stage_bar != null:
+		_stage_bar.visible = false
 	engine = null
 	_cover_mode = ""
 	_menu_panel.visible = true
@@ -1672,6 +1922,10 @@ func start_game(p_configs: Array, seed_value := 0,
 	_peek_open = false
 	_anchor_touch_index = -1
 	_anchor_mouse = false
+	_active_touches.clear()
+	_emulated_touch_index = -1
+	_touch_gestures.clear()
+	_seat_drag = {}
 	_draw_suspense_active = false
 	_defuse_phase = ""
 	_defuse_player = -1
@@ -1707,7 +1961,8 @@ func _peek_required() -> bool:
 	return engine != null and human_count() > 1 and viewer_id >= 0 \
 		and is_human(viewer_id) and _game_panel.visible \
 		and _cover_mode == "" and _kitten_reveal.is_empty() \
-		and not engine.pending_open() and _pending_explosion.is_empty() \
+		and (not engine.pending_open() or _claim_pid == viewer_id) \
+		and _pending_explosion.is_empty() \
 		and engine.state.phase == EKGameState.PHASE_PLAY
 
 
@@ -1745,6 +2000,54 @@ func _peek_anchor_down() -> void:
 			cv.position = _fan_targets[cid]["pos"]
 			cv.rotation_degrees = float(_fan_targets[cid]["rot"])
 			cv.scale = _fan_targets[cid]["scale"]
+	_adopt_held_finger()
+
+
+## v1.8: if the card finger landed BEFORE the anchor thumb (its press
+## was swallowed while the hand was closed), adopt it now that the
+## hand is open instead of forcing a lift-and-retouch.
+func _adopt_held_finger() -> void:
+	if not _peek_open or not _drag.is_empty() or not _deck_pull.is_empty():
+		return
+	if _cover_mode != "" or _any_overlay_visible():
+		return
+	for idx in _active_touches.keys():
+		var i := int(idx)
+		if i == _anchor_touch_index or _touch_gestures.has(i):
+			continue
+		var pos: Vector2 = _active_touches[idx]
+		if _in_anchor_zone(pos):
+			continue
+		var owner := MOUSE_OWNER if i == _emulated_touch_index else i
+		if _can_draw() and _deck_global_rect().grow(14.0).has_point(pos):
+			_deck_press(pos, owner)
+			return
+		if viewer_id >= 0 and _hand_box.visible:
+			var card := _card_under_finger(pos)
+			if not card.is_empty():
+				_fan_press(pos, card, owner)
+				return
+
+
+## Cancel every in-progress finger gesture without firing it: fan
+## drag, deck pull and pending second-finger taps/slider/seat drags.
+## Used when the peek anchor is released mid-gesture, the hand closes
+## after a play/draw, or a touch is cancelled by the system — nothing
+## may stick, play blind, or leak the hand.
+func _cancel_card_gestures() -> void:
+	_drag = {}
+	_browse_id = -1
+	_clear_pair_ghost()
+	if not _deck_pull.is_empty():
+		_deck_pull = {}
+		_clear_pull_card()
+		if _pile_widgets.has("draw_view"):
+			var dv = _pile_widgets["draw_view"]
+			if dv != null and is_instance_valid(dv):
+				(dv as Control).modulate = Color.WHITE
+	for idx in _touch_gestures.keys():
+		_cancel_touch_gesture(int(idx))
+	_touch_gestures.clear()
 
 
 func _peek_anchor_up() -> void:
@@ -1752,9 +2055,7 @@ func _peek_anchor_up() -> void:
 		return
 	_peek_open = false
 	# Release cancels any in-progress drag; defuse timer keeps running.
-	_drag = {}
-	_browse_id = -1
-	_clear_pair_ghost()
+	_cancel_card_gestures()
 	_sig_overlays = ""
 	_refresh()
 
@@ -1763,6 +2064,7 @@ func _close_peek() -> void:
 	_peek_open = false
 	_anchor_touch_index = -1
 	_anchor_mouse = false
+	_cancel_card_gestures()
 
 
 func _update_peek_nodes() -> void:
@@ -2019,6 +2321,33 @@ func _process(delta: float) -> void:
 		_explosion_time_left -= delta * (4.0 if fast_mode else 1.0)
 		if _explosion_time_left <= 0.0:
 			_finish_explosion_summary()
+	# v1.9 claim / steal draining bars (bar only, no text).
+	if _stage_bar != null:
+		if _claim_pid >= 0:
+			_stage_bar.visible = true
+			_stage_bar.max_value = NOPE_CLAIM_SEC
+			_stage_bar.value = maxf(0.0, _claim_time_left)
+		elif _steal_pid >= 0 and _steal_opened:
+			_stage_bar.visible = true
+			_stage_bar.max_value = STEAL_GIVE_SEC
+			_stage_bar.value = maxf(0.0, _steal_time_left)
+		else:
+			_stage_bar.visible = false
+	if _claim_pid >= 0 and engine != null and engine.pending_open():
+		_claim_time_left -= delta * (20.0 if fast_mode else 1.0)
+		if _claim_time_left <= 0.0:
+			_claim_expired()
+			return
+	if _steal_pid >= 0 and engine != null \
+			and engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		_steal_time_left -= delta * (20.0 if fast_mode else 1.0)
+		if _table_bar != null and is_instance_valid(_table_bar) \
+				and _table_panel.visible and not _steal_opened:
+			_table_bar.max_value = STEAL_GIVE_SEC
+			_table_bar.value = maxf(0.0, _steal_time_left)
+		if _steal_time_left <= 0.0:
+			_steal_expired()
+			return
 	# v1.7 Nope freeze countdown numbers (overlay + table centre).
 	if engine != null and engine.pending_open():
 		var left_ms := maxi(0, int(engine.state.pending.get(
@@ -2038,7 +2367,9 @@ func _process(delta: float) -> void:
 		_layout_fan()
 	if engine == null or not (_game_panel.visible or _table_panel.visible):
 		return
-	if engine.pending_open() and _cover_mode == "":
+	if engine.pending_open() and _cover_mode == "" and _claim_pid < 0:
+		# v1.9: a claim stops the reaction bar; only the 4s claim
+		# timer runs, then the original action resolves.
 		var was_open := true
 		engine.advance_time(int(delta * 1000.0))
 		if was_open and not engine.pending_open():
@@ -2129,6 +2460,18 @@ func _drive() -> void:
 ## reaction window; Favor's target then picks up privately, a cat-pair
 ## target never does.
 func _drive_table() -> void:
+	# v1.9: claim private view / opened steal hand drive themselves;
+	# their timers run in _process. Unopened steal waits on table.
+	if _claim_pid >= 0 or (_steal_pid >= 0 and _steal_opened):
+		_refresh()
+		return
+	_maybe_start_steal()
+	if _steal_pid >= 0:
+		if not table_public:
+			_return_to_table()
+		else:
+			_refresh_table()
+		return
 	if engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		viewer_id = -1
 		if not table_public:
@@ -2226,6 +2569,27 @@ func _bot_nope_sequence(gen: int, sig: String) -> void:
 			action = _fallback_nope(pid)
 		if not action.is_empty() \
 				and String(action.get("type", "")) == "play_nope":
+			if game_mode == "table":
+				# Bot presses its own circle first (pulse), then
+				# draws out the Nope inside the claim window. A
+				# human claim in between wins the window.
+				if _claim_pid >= 0:
+					return
+				_nope_pulse_count += 1
+				if _profile_widgets.has(pid):
+					var bbtn: Button = _profile_widgets[pid]["nope"]
+					if bbtn != null and is_instance_valid(bbtn):
+						bbtn.pivot_offset = bbtn.size * 0.5
+						var tw := create_tween()
+						tw.tween_property(bbtn, "scale",
+							Vector2(1.25, 1.25), 0.12)
+						tw.tween_property(bbtn, "scale", Vector2.ONE, 0.18)
+				await _delay(0.7)
+				if gen != _generation or engine == null \
+						or not engine.pending_open() \
+						or _pending_signature() != sig \
+						or _claim_pid >= 0:
+					return
 			apply_ui_action(action)
 			return
 		await _delay(0.45)
@@ -2256,6 +2620,13 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 	if bool(result.get("ok", false)):
 		_click()
 		selected_ids.clear()
+		if String(action.get("type", "")) == "play_nope":
+			_claim_pid = -1
+			_claim_time_left = 0.0
+		if String(action.get("type", "")) == "give_card":
+			_steal_pid = -1
+			_steal_time_left = 0.0
+			_steal_opened = false
 		# v1.7 Peek: after playing/drawing the hand closes and the
 		# phone becomes the public stage again (Nope window etc.).
 		if String(action.get("type", "")) in ["play_card",
@@ -2465,6 +2836,9 @@ func _refresh_players(view: Dictionary) -> void:
 
 
 func _refresh_status(view: Dictionary) -> void:
+	if _claim_pid >= 0 or (_steal_pid >= 0 and _steal_opened):
+		_status_label.text = "" # v1.9: bar only, no guide text
+		return
 	if engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		_status_label.text = "🏆 %s برنده شد!" % player_label(engine.state.winner_id)
 		return
@@ -2727,6 +3101,14 @@ func _fan_card_size() -> Vector2:
 	var h := 300.0
 	if _hand_box != null and _hand_box.size.y > 100.0:
 		h = clampf(_hand_box.size.y * 0.94, 230.0, 330.0)
+	# v1.8 large hand: shrink cards as the hand grows so every card
+	# keeps a readable, draggable strip (14 cards -> ~200px tall,
+	# ~42px spacing) instead of overflowing off both edges.
+	var n := 0
+	if engine != null and viewer_id >= 0:
+		n = engine.state.player_by_id(viewer_id).hand.size()
+	if n > 8:
+		h = minf(h, clampf(2700.0 / float(n), 198.0, 300.0))
 	return Vector2(h * 0.714, h)
 
 
@@ -2787,8 +3169,9 @@ func _layout_fan() -> void:
 		var scale_v := Vector2.ONE
 		var z := i
 		if browsing:
-			lift = 52.0
-			scale_v = Vector2(1.20, 1.20)
+			lift = 52.0 if n <= 8 else 72.0
+			var bs := 1.20 if n <= 8 else 1.42
+			scale_v = Vector2(bs, bs)
 			z = 150
 		elif partner:
 			lift = 34.0
@@ -2947,6 +3330,17 @@ func _reorder_hand_card(cid: int, step: int) -> void:
 ## Drag-up = play this card (cat pair auto-completes, Favor-give gives).
 func _drag_up_play(card: Dictionary) -> void:
 	var cid := int(card["id"])
+	# v1.9 claim: drag the Nope out to the centre to play it.
+	if _claim_pid >= 0 and viewer_id == _claim_pid \
+			and String(card["name"]) == EKCard.NOPE:
+		for m in engine.legal_moves(viewer_id):
+			if String(m.get("type", "")) == "play_nope":
+				apply_ui_action(m)
+				return
+		selected_ids = [cid]
+		_sig_hand = ""
+		_refresh()
+		return
 	var acting := engine.acting_player_id()
 	if viewer_id != acting or engine.pending_open():
 		selected_ids = [cid]
@@ -3014,6 +3408,15 @@ func _refresh_actions(view: Dictionary) -> void:
 		_draw_button.disabled = not (my_turn and stage == EKGameState.STAGE_NONE)
 	_play_button.disabled = true
 	_play_button.text = "بازی کن"
+	if _draw_hint != null:
+		_draw_hint.visible = _claim_pid < 0 and _steal_pid < 0
+	if _claim_pid >= 0 and viewer_id == _claim_pid:
+		_play_button.text = "🚫 نه!"
+		var selc := _card_in_hand(int(selected_ids[0])) \
+			if selected_ids.size() == 1 else {}
+		_play_button.disabled = String(selc.get("name", "")) != EKCard.NOPE \
+			or not _can_nope(viewer_id)
+		return
 	if not my_turn:
 		return
 	if stage == EKGameState.STAGE_DEFUSE:
@@ -3074,23 +3477,27 @@ func _any_overlay_visible() -> bool:
 	return false
 
 
+## v1.8 multitouch router. Godot emulates mouse events from the FIRST
+## touch only (emulate_mouse_from_touch), so in v1.7 the peek-anchor
+## thumb consumed that emulation and the playing finger was dead —
+## and the same flaw hit every hold+tap combination in the game.
+## Now: the first touch keeps driving Controls through emulation
+## exactly as before, and every additional touch is routed here by
+## touch index — anchor, fan, deck, buttons (menu, overlays, table
+## Nope seats, cover, result, settings), defuse slider, seat-card
+## drags, menu scroll, option buttons and name fields. Each gesture
+## has exactly one owner finger; extra fingers cannot hijack or
+## stick another finger's gesture.
 func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		_on_touch_event(event as InputEventScreenTouch)
+		return
+	if event is InputEventScreenDrag:
+		_on_touch_drag(event as InputEventScreenDrag)
+		return
+	# Mouse path: desktop pointer, or the emulated first touch.
 	if engine == null or _game_panel == null or not _game_panel.visible:
 		return
-	# v1.7 Peek anchor: real multitouch — one thumb holds the edge
-	# anchor while the other hand drags cards (mouse events emulate
-	# the card hand; the anchor is tracked by touch index).
-	if event is InputEventScreenTouch:
-		var st := event as InputEventScreenTouch
-		if st.pressed and _peek_required() and _in_anchor_zone(st.position) \
-				and _anchor_touch_index < 0:
-			_anchor_touch_index = st.index
-			_peek_anchor_down()
-			return
-		if not st.pressed and st.index == _anchor_touch_index:
-			_anchor_touch_index = -1
-			_peek_anchor_up()
-			return
 	if _cover_mode != "" or _any_overlay_visible():
 		return
 	if _peek_required() and not _peek_open:
@@ -3110,28 +3517,336 @@ func _input(event: InputEvent) -> void:
 		if mb.pressed:
 			if _in_anchor_zone(mb.global_position) and _peek_required():
 				return # anchor thumb, not a card grab
+			if not _drag.is_empty() or not _deck_pull.is_empty():
+				return # another finger owns the gesture
 			if _can_draw() and _deck_global_rect().grow(14.0) \
 					.has_point(mb.global_position):
-				_deck_press(mb.global_position)
+				_deck_press(mb.global_position, MOUSE_OWNER)
 			elif viewer_id >= 0 and _hand_box.visible:
 				var card := _card_under_finger(mb.global_position)
 				if not card.is_empty():
-					_fan_press(mb.global_position, card)
+					_fan_press(mb.global_position, card, MOUSE_OWNER)
 		else:
 			if _anchor_mouse:
 				_anchor_mouse = false
 				_peek_anchor_up()
 				return
-			if not _deck_pull.is_empty():
+			if not _deck_pull.is_empty() \
+					and int(_deck_pull.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
 				_deck_release(mb.global_position)
-			elif not _drag.is_empty():
+			elif not _drag.is_empty() \
+					and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
 				_fan_release(mb.global_position)
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if not _deck_pull.is_empty():
+		if not _deck_pull.is_empty() \
+				and int(_deck_pull.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
 			_deck_motion(mm.global_position)
-		elif not _drag.is_empty():
+		elif not _drag.is_empty() \
+				and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
 			_fan_motion(mm.global_position, mm.velocity)
+
+
+func _on_touch_event(st: InputEventScreenTouch) -> void:
+	if st.device == EMULATED_DEVICE:
+		return # mouse-emulated touch (desktop): mouse path handles it
+	if st.pressed:
+		if _active_touches.has(st.index):
+			return
+		_active_touches[st.index] = st.position
+		if _emulated_touch_index < 0:
+			_emulated_touch_index = st.index
+		# Any finger may become the peek anchor, first or later.
+		if _peek_required() and _anchor_touch_index < 0 \
+				and _in_anchor_zone(st.position):
+			_anchor_touch_index = st.index
+			_peek_anchor_down()
+			return
+		if st.index == _emulated_touch_index:
+			return # first finger: emulated mouse + GUI drive it
+		_manual_press(st.index, st.position)
+	else:
+		var was_anchor := st.index == _anchor_touch_index
+		_active_touches.erase(st.index)
+		if st.index == _emulated_touch_index:
+			_emulated_touch_index = -1
+		if was_anchor:
+			_anchor_touch_index = -1
+			_peek_anchor_up() # cancels other fingers' gestures safely
+			return
+		_manual_release(st.index, st.position, st.canceled)
+
+
+func _on_touch_drag(sd: InputEventScreenDrag) -> void:
+	if sd.device == EMULATED_DEVICE:
+		return
+	if not _active_touches.has(sd.index):
+		return
+	_active_touches[sd.index] = sd.position
+	if sd.index == _anchor_touch_index:
+		return # anchor thumb sliding must not browse or press anything
+	if _touch_gestures.has(sd.index):
+		_manual_motion(sd.index, sd.position, sd.relative)
+	elif not _drag.is_empty() \
+			and int(_drag.get("owner", MOUSE_OWNER)) == sd.index:
+		_fan_motion(sd.position, sd.velocity)
+	elif not _deck_pull.is_empty() \
+			and int(_deck_pull.get("owner", MOUSE_OWNER)) == sd.index:
+		_deck_motion(sd.position)
+
+
+## Press from a non-emulated (second+) finger.
+func _manual_press(index: int, pos: Vector2) -> void:
+	# Topmost real control first: buttons/slider/seat/scroll/field in
+	# any screen or overlay, even while the anchor thumb is held.
+	var hit := _hit_control(pos)
+	var control: Control = hit.get("control")
+	if control != null:
+		_start_touch_gesture(index, pos, control)
+		return
+	if bool(hit.get("occluded", false)):
+		return # e.g. overlay dim or a disabled button: nothing under it
+	# Otherwise the game gestures: deck pull and fan, same rules as
+	# the mouse path (no overlay/cover, peek open when required).
+	if engine == null or _game_panel == null or not _game_panel.visible:
+		return
+	if _cover_mode != "" or _any_overlay_visible():
+		return
+	if _peek_required() and not _peek_open:
+		return
+	if not _drag.is_empty() or not _deck_pull.is_empty():
+		return # one card/deck gesture at a time
+	if _in_anchor_zone(pos) and _peek_required():
+		return # other anchor strip while anchor already held
+	if _can_draw() and _deck_global_rect().grow(14.0).has_point(pos):
+		_deck_press(pos, index)
+	elif viewer_id >= 0 and _hand_box.visible:
+		var card := _card_under_finger(pos)
+		if not card.is_empty():
+			_fan_press(pos, card, index)
+
+
+func _manual_motion(index: int, pos: Vector2, relative: Vector2) -> void:
+	var g: Dictionary = _touch_gestures.get(index, {})
+	if g.is_empty():
+		return
+	var control: Control = g.get("control")
+	if control == null or not is_instance_valid(control):
+		_touch_gestures.erase(index)
+		return
+	match String(g.get("kind", "")):
+		"button":
+			control.modulate = _button_press_tint(g) \
+				if _control_has_point(control, pos) \
+				else g.get("modulate", Color.WHITE)
+		"slider":
+			_set_slider_from_pos(control as HSlider, pos)
+		"seat":
+			_seat_motion(pos, int(g["pid"]), control,
+				bool(g["in_game"]), index)
+		"scroll":
+			var sc := control as ScrollContainer
+			sc.scroll_vertical = maxi(0,
+				sc.scroll_vertical - int(relative.y))
+			sc.scroll_horizontal = maxi(0,
+				sc.scroll_horizontal - int(relative.x))
+
+
+func _manual_release(index: int, pos: Vector2, canceled: bool) -> void:
+	if _touch_gestures.has(index):
+		var g: Dictionary = _touch_gestures[index]
+		_touch_gestures.erase(index)
+		var control: Control = g.get("control")
+		if control == null or not is_instance_valid(control):
+			return
+		match String(g.get("kind", "")):
+			"button":
+				control.modulate = g.get("modulate", Color.WHITE)
+				if not canceled and _control_has_point(control, pos) \
+						and control.is_visible_in_tree() \
+						and not (control as BaseButton).disabled:
+					_activate_button(control as BaseButton)
+			"seat":
+				_seat_release(int(g["pid"]), control,
+					bool(g["in_game"]), index)
+			"lineedit":
+				if not canceled and _control_has_point(control, pos):
+					(control as LineEdit).grab_focus()
+			_:
+				pass # slider/scroll already applied live
+		return
+	if not _drag.is_empty() \
+			and int(_drag.get("owner", MOUSE_OWNER)) == index:
+		if canceled:
+			_drag = {}
+			_browse_id = -1
+			_clear_pair_ghost()
+			_layout_fan()
+		else:
+			_fan_release(pos)
+	elif not _deck_pull.is_empty() \
+			and int(_deck_pull.get("owner", MOUSE_OWNER)) == index:
+		if canceled:
+			_deck_pull = {}
+			_clear_pull_card()
+			if _pile_widgets.has("draw_view"):
+				(_pile_widgets["draw_view"] as Control).modulate = Color.WHITE
+		else:
+			_deck_release(pos)
+
+
+func _cancel_touch_gesture(index: int) -> void:
+	if not _touch_gestures.has(index):
+		return
+	var g: Dictionary = _touch_gestures[index]
+	var control: Control = g.get("control")
+	if control == null or not is_instance_valid(control):
+		return
+	if String(g.get("kind", "")) == "button":
+		control.modulate = g.get("modulate", Color.WHITE)
+	elif String(g.get("kind", "")) == "seat":
+		_seat_release(int(g["pid"]), control, bool(g["in_game"]), index)
+
+
+func _button_press_tint(g: Dictionary) -> Color:
+	var base: Color = g.get("modulate", Color.WHITE)
+	return Color(base.r * 1.3, base.g * 1.3, base.b * 1.3, base.a)
+
+
+func _activate_button(b: BaseButton) -> void:
+	if b is OptionButton:
+		(b as OptionButton).show_popup()
+		return
+	if b.toggle_mode:
+		b.button_pressed = not b.button_pressed # emits toggled
+	b.pressed.emit()
+
+
+func _set_slider_from_pos(slider: HSlider, pos: Vector2) -> void:
+	if slider == null or slider.size.x <= 0.0:
+		return
+	var local := slider.get_global_transform().affine_inverse() * pos
+	var ratio := clampf(local.x / slider.size.x, 0.0, 1.0)
+	slider.value = slider.min_value \
+		+ ratio * (slider.max_value - slider.min_value)
+
+
+func _start_touch_gesture(index: int, pos: Vector2,
+		control: Control) -> void:
+	if control is HSlider:
+		_touch_gestures[index] = {"kind": "slider", "control": control}
+		_set_slider_from_pos(control as HSlider, pos)
+	elif control is LineEdit:
+		_touch_gestures[index] = {"kind": "lineedit", "control": control}
+	elif control is ScrollContainer:
+		_touch_gestures[index] = {"kind": "scroll", "control": control}
+	elif control.has_meta("seat_pid"):
+		var pid := int(control.get_meta("seat_pid"))
+		var in_game := bool(control.get_meta("seat_in_game"))
+		_seat_press(pos, pid, control, in_game, index)
+		if not _seat_drag.is_empty() \
+				and int(_seat_drag.get("owner", MOUSE_OWNER)) == index:
+			_touch_gestures[index] = {"kind": "seat", "control": control,
+				"pid": pid, "in_game": in_game}
+	elif control is BaseButton:
+		_touch_gestures[index] = {"kind": "button", "control": control,
+			"modulate": control.modulate}
+		control.modulate = _button_press_tint(_touch_gestures[index])
+
+
+## Topmost actionable control at pos for a manual finger, honouring
+## z-order, tree order, rotation (table seats), clipping (menu
+## scroll) and occlusion by overlay dims / disabled buttons.
+## Returns {control, occluded}.
+func _hit_control(pos: Vector2) -> Dictionary:
+	var state := {"best": null, "best_z": -100000, "best_order": -1,
+		"occluders": [], "order": 0}
+	_collect_hits(self, pos, state)
+	var best: Control = state["best"]
+	if best == null:
+		return {"control": null,
+			"occluded": not (state["occluders"] as Array).is_empty()}
+	for occ in state["occluders"]:
+		var o: Dictionary = occ
+		var oc: Control = o["control"]
+		if oc == best or best.is_ancestor_of(oc) or oc.is_ancestor_of(best):
+			continue
+		if int(o["z"]) > int(state["best_z"]) or (int(o["z"]) == int(state["best_z"]) \
+				and int(o["order"]) > int(state["best_order"])):
+			return {"control": null, "occluded": true}
+	return {"control": best, "occluded": false}
+
+
+func _collect_hits(node: Node, pos: Vector2, state: Dictionary) -> void:
+	if node is CanvasItem and not (node as CanvasItem).visible:
+		return
+	state["order"] = int(state["order"]) + 1
+	var my_order := int(state["order"])
+	if node is Control:
+		var c := node as Control
+		if c.mouse_filter != Control.MOUSE_FILTER_IGNORE \
+				and c.size.x > 0.0 and c.size.y > 0.0 \
+				and _control_has_point(c, pos):
+			_classify_hit(c, my_order, state)
+	for child in node.get_children():
+		_collect_hits(child, pos, state)
+
+
+func _classify_hit(c: Control, order: int, state: Dictionary) -> void:
+	if c is EKCardView:
+		return # deck/fan/overlay faces: gesture logic owns these
+	var actionable := false
+	if c is BaseButton:
+		actionable = not (c as BaseButton).disabled
+	elif c is HSlider:
+		actionable = (c as HSlider).editable
+	elif c is LineEdit:
+		actionable = (c as LineEdit).editable
+	elif c is ScrollContainer:
+		actionable = true
+	elif c.has_meta("seat_pid"):
+		actionable = true
+	elif c is Label or c is ProgressBar:
+		return # display only: never blocks a manual finger
+	if actionable:
+		var z := _effective_z(c)
+		if z > int(state["best_z"]) or (z == int(state["best_z"]) \
+				and order > int(state["best_order"])):
+			state["best"] = c
+			state["best_z"] = z
+			state["best_order"] = order
+	elif c != self and c.mouse_filter == Control.MOUSE_FILTER_STOP \
+			and (c is Panel or c is PanelContainer or c is ColorRect):
+		# Only real surfaces (overlay dims, panels) occlude a manual
+		# finger; plain layout containers (hand box, rows) must not,
+		# or the second finger can never grab a fan card.
+		(state["occluders"] as Array).append(
+			{"control": c, "z": _effective_z(c), "order": order})
+
+
+func _effective_z(c: Control) -> int:
+	var z := 0
+	var n: Node = c
+	while n is CanvasItem:
+		z += (n as CanvasItem).z_index
+		if not (n as CanvasItem).z_as_relative:
+			break
+		n = n.get_parent()
+	return z
+
+
+func _control_has_point(c: Control, pos: Vector2) -> bool:
+	var local := c.get_global_transform().affine_inverse() * pos
+	if not Rect2(Vector2.ZERO, c.size).has_point(local):
+		return false
+	# Respect clipping ancestors (menu ScrollContainer).
+	var p := c.get_parent()
+	while p is Control:
+		var pc := p as Control
+		if pc.clip_contents and not pc.get_global_rect().has_point(pos):
+			return false
+		p = pc.get_parent()
+	return true
 
 
 func _can_draw() -> bool:
@@ -3177,13 +3892,15 @@ func _card_under_finger(pos: Vector2) -> Dictionary:
 	return {}
 
 
-func _fan_press(pos: Vector2, card: Dictionary) -> void:
+func _fan_press(pos: Vector2, card: Dictionary,
+		owner := MOUSE_OWNER) -> void:
 	if card.is_empty() or viewer_id < 0:
 		return
 	var cid := int(card["id"])
 	_fan_velocity = 0.0
 	_browse_id = cid
 	_drag = {"state": "browse", "card_id": cid, "card": card,
+		"owner": owner,
 		"start": pos, "last": pos, "still_pos": pos,
 		"still_since": Time.get_ticks_msec(), "moved": false,
 		"tilt": 0.0, "partner_id": -1}
@@ -3199,8 +3916,14 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	if String(_drag.get("state", "")) == "browse":
 		# v1.5 no-timer pickup: pull up and the card attaches
 		# immediately, no holding still; sideways then reorders.
-		var delta: Vector2 = pos - (_drag["start"] as Vector2)
-		if delta.y <= -PICKUP_PULL_PX:
+		var delta: Vector2 = pos - (_drag["still_pos"] as Vector2)
+		if delta.y <= -PICKUP_PULL_PX \
+				and (absf(delta.y) >= absf(delta.x) * 0.6 \
+				or (velocity.y <= -150.0 \
+				and absf(velocity.y) >= absf(velocity.x) * 0.6)):
+			# Vertical-dominant pull picks up; a mostly-horizontal
+			# slide along the fan arc (middle cards sit higher)
+			# keeps browsing instead of grabbing mid-slide.
 			_pickup_card()
 		else:
 			# Sliding browses: enlarge whatever is under the finger now.
@@ -3212,7 +3935,8 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 				_drag["still_pos"] = pos
 				_drag["still_since"] = Time.get_ticks_msec()
 				_layout_fan()
-			elif pos.distance_to(_drag["still_pos"]) > 18.0:
+			elif pos.distance_to(_drag["still_pos"]) > 18.0 \
+					and pos.y >= (_drag["still_pos"] as Vector2).y - 10.0:
 				_drag["still_pos"] = pos
 				_drag["still_since"] = Time.get_ticks_msec()
 			return
@@ -3338,9 +4062,14 @@ func _fan_release(pos: Vector2) -> void:
 
 
 func _card_playable_now(card: Dictionary) -> bool:
-	if card.is_empty() or viewer_id < 0 \
-			or viewer_id != engine.acting_player_id() \
-			or engine.pending_open():
+	if card.is_empty() or viewer_id < 0:
+		return false
+	# v1.9 claim: only the Nope is playable, dragged to centre.
+	if _claim_pid >= 0:
+		return viewer_id == _claim_pid \
+			and String(card.get("name", "")) == EKCard.NOPE \
+			and _can_nope(viewer_id)
+	if viewer_id != engine.acting_player_id() or engine.pending_open():
 		return false
 	if engine.state.stage == EKGameState.STAGE_DEFUSE:
 		return _defuse_phase == "timing" \
@@ -3424,7 +4153,7 @@ func _deck_global_rect() -> Rect2:
 	return Rect2(Vector2(vp.x * 0.5 - PILE_SIZE.x - 12, vp.y * 0.30), PILE_SIZE)
 
 
-func _deck_press(pos: Vector2) -> void:
+func _deck_press(pos: Vector2, owner := MOUSE_OWNER) -> void:
 	if not _can_draw():
 		return
 	var rect := _deck_global_rect()
@@ -3440,7 +4169,7 @@ func _deck_press(pos: Vector2) -> void:
 		(_pile_widgets["draw_view"] as Control).modulate = \
 			Color(1, 1, 1, 0.45)
 	_deck_pull = {"start": pos, "last": pos, "origin": rect.position,
-		"grab_offset": pos - rect.position,
+		"grab_offset": pos - rect.position, "owner": owner,
 		"since": Time.get_ticks_msec()}
 
 
@@ -3610,7 +4339,8 @@ func _refresh_overlays(view: Dictionary) -> void:
 	# the viewer's fan hand must not sit on top of (or leak through)
 	# the reaction overlay. A sole human keeps their hand visible.
 	var hide_hand := _cover_mode != "" or not _kitten_reveal.is_empty() \
-		or (engine.pending_open() and human_count() > 1) \
+		or (engine.pending_open() and human_count() > 1
+			and not (_claim_pid == viewer_id and _peek_open)) \
 		or (_peek_required() and not _peek_open) \
 		or not _pending_explosion.is_empty()
 	if _hand_box != null:
@@ -3648,7 +4378,8 @@ func _refresh_overlays(view: Dictionary) -> void:
 	if _defuse_overlay.visible and rebuild:
 		_build_defuse(view)
 	_give_banner.visible = human_stage \
-		and stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE
+		and stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE \
+		and _steal_pid < 0
 	if _give_banner.visible:
 		_give_label.text = "🙏 %s، یک کارت از دستت انتخاب کن و «این کارت را بده» را بزن." \
 			% player_label(acting)
@@ -3727,6 +4458,7 @@ func _build_nope() -> void:
 	_nope_bar = ProgressBar.new()
 	_nope_bar.custom_minimum_size = Vector2(0, 26)
 	_nope_bar.show_percentage = false
+	_style_bar(_nope_bar)
 	var total := maxi(1, int(p["expires_at_ms"]) - int(p["started_at_ms"]))
 	_nope_bar.max_value = total
 	_nope_bar.value = maxi(0, int(p["expires_at_ms"]) - engine.now_ms)
@@ -3887,6 +4619,12 @@ func _on_card_tapped(card: Dictionary) -> void:
 
 func _on_play_button() -> void:
 	if engine == null or viewer_id < 0:
+		return
+	if _claim_pid >= 0 and viewer_id == _claim_pid:
+		for m in engine.legal_moves(viewer_id):
+			if String(m.get("type", "")) == "play_nope":
+				apply_ui_action(m)
+				return
 		return
 	var stage := engine.state.stage
 	if stage == EKGameState.STAGE_DEFUSE and _defuse_phase == "timing" \
@@ -4382,6 +5120,246 @@ func run_smoke() -> bool:
 	_finish_explosion_summary()
 	if _explosion_overlay.visible:
 		failures.append("v1.7 explosion summary did not dismiss")
+
+	# --- v1.8: real multitouch. Anchor thumb (touch 0, the emulated
+	# first touch) held while a second finger plays a card, pulls
+	# the deck, taps a button; anchor release cancels mid-drag.
+	var touch := func(idx: int, pos: Vector2, pressed: bool) -> void:
+		var ev := InputEventScreenTouch.new()
+		ev.index = idx
+		ev.position = pos
+		ev.pressed = pressed
+		_input(ev)
+	var tdrag := func(idx: int, pos: Vector2) -> void:
+		var ev := InputEventScreenDrag.new()
+		ev.index = idx
+		ev.position = pos
+		ev.relative = Vector2.ZERO
+		_input(ev)
+	var setup_peek_game := func() -> void:
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "الف"},
+			{"kind": "human", "difficulty": "", "name": "ب"},
+			{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+		], 20261229, 400)
+		engine.state.play_order = [0, 1, 2]
+		engine.state.current_pos = 0
+		_cover_mode = ""
+		viewer_id = 0
+		engine.state.player_by_id(0).hand = [
+			EKCard.new(990, EKCard.ATTACK, 0),
+			EKCard.new(991, EKCard.DEFUSE, 0)]
+		_hand_order[0] = [990, 991]
+		_sig_hand = ""
+		_sig_piles = ""
+		_refresh()
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var anchor_pos: Vector2 = (_anchor_rects()[0] as Rect2).get_center()
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	if not _peek_open or _anchor_touch_index != 0:
+		failures.append("v1.8 anchor touch did not open peek")
+	for cid in _fan_targets.keys():
+		var cv2 = _hand_views.get(cid)
+		if cv2 != null and is_instance_valid(cv2):
+			cv2.position = _fan_targets[cid]["pos"]
+	var card_pos := _card_centre_global(990)
+	touch.call(1, card_pos, true)
+	if String(_drag.get("state", "")) != "browse" \
+			or int(_drag.get("owner", -99)) != 1:
+		failures.append("v1.8 second finger did not grab fan card")
+	tdrag.call(1, card_pos + Vector2(0, -60))
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.8 second finger pull-up pickup failed")
+	if not _peek_open:
+		failures.append("v1.8 peek closed while anchor still held")
+	var discard_v18: int = engine.state.discard_pile.size()
+	tdrag.call(1, _discard_global_rect().get_center())
+	touch.call(1, _discard_global_rect().get_center(), false)
+	if engine.state.discard_pile.size() != discard_v18 + 1 \
+			and not engine.pending_open():
+		failures.append("v1.8 second finger drop on discard did not play")
+	touch.call(0, anchor_pos, false)
+	_refresh()
+	if _peek_open or _hand_box.visible:
+		failures.append("v1.8 anchor release did not hide hand")
+	# Deck pull with anchor held.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	var pile_v18: int = engine.state.draw_pile.size()
+	var deck_pos := _deck_global_rect().get_center()
+	touch.call(1, deck_pos, true)
+	if _deck_pull.is_empty() \
+			or int(_deck_pull.get("owner", -99)) != 1:
+		failures.append("v1.8 second finger did not grab deck")
+	tdrag.call(1, deck_pos + Vector2(0, DRAW_PULL_THRESHOLD + 40.0))
+	touch.call(1, deck_pos + Vector2(0, DRAW_PULL_THRESHOLD + 40.0), false)
+	await get_tree().create_timer(0.2).timeout
+	if engine.state.draw_pile.size() != pile_v18 - 1:
+		failures.append("v1.8 second finger deck pull did not draw")
+	touch.call(0, anchor_pos, false)
+	# Anchor release mid-drag cancels safely, card not played.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	for cid in _fan_targets.keys():
+		var cv3 = _hand_views.get(cid)
+		if cv3 != null and is_instance_valid(cv3):
+			cv3.position = _fan_targets[cid]["pos"]
+	var card_pos3 := _card_centre_global(990)
+	touch.call(1, card_pos3, true)
+	tdrag.call(1, card_pos3 + Vector2(0, -60))
+	var discard_v18b: int = engine.state.discard_pile.size()
+	touch.call(0, anchor_pos, false)
+	_refresh()
+	if not _drag.is_empty() or _peek_open or _hand_box.visible:
+		failures.append("v1.8 anchor release did not cancel drag/hide hand")
+	if engine.state.discard_pile.size() != discard_v18b:
+		failures.append("v1.8 cancelled drag still played the card")
+	touch.call(1, card_pos3, false)
+	# Large hand (14 cards): fan fits width, two-touch browse +
+	# pickup + play still work with the anchor held.
+	setup_peek_game.call()
+	var big_hand: Array = [EKCard.new(995, EKCard.ATTACK, 0)]
+	for i in 13:
+		big_hand.append(EKCard.new(996 + i, EKCard.SKIP, 0))
+	engine.state.player_by_id(0).hand = big_hand
+	_hand_order[0] = []
+	for c in big_hand:
+		_hand_order[0].append(c.id)
+	_sig_hand = ""
+	_sig_piles = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var fan_left := 1e9
+	var fan_right := -1e9
+	for c in big_hand:
+		var tpos: Vector2 = _fan_targets[c.id]["pos"]
+		fan_left = minf(fan_left, tpos.x)
+		fan_right = maxf(fan_right, tpos.x + _fan_card_size().x)
+	if fan_left < -4.0 or fan_right > _hand_box.size.x + 4.0:
+		failures.append("v1.8 large-hand fan overflows: %f..%f of %f"
+			% [fan_left, fan_right, _hand_box.size.x])
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	for cid in _fan_targets.keys():
+		var cv4 = _hand_views.get(cid)
+		if cv4 != null and is_instance_valid(cv4):
+			cv4.position = _fan_targets[cid]["pos"]
+	var big_pos := _card_centre_global(995)
+	touch.call(1, big_pos, true)
+	tdrag.call(1, _card_centre_global(1002))
+	if _browse_id != 1002:
+		failures.append("v1.8 large-hand browse did not reach card 1002 (at %d, drag %s)" % [_browse_id, str(_drag.get("state", ""))])
+	tdrag.call(1, _card_centre_global(995))
+	tdrag.call(1, _card_centre_global(995) + Vector2(0, -60))
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.8 large-hand pickup failed")
+	var discard_big: int = engine.state.discard_pile.size()
+	tdrag.call(1, _discard_global_rect().get_center())
+	touch.call(1, _discard_global_rect().get_center(), false)
+	if engine.state.discard_pile.size() != discard_big + 1 \
+			and not engine.pending_open():
+		failures.append("v1.8 large-hand drop on discard did not play")
+	touch.call(0, anchor_pos, false)
+	# --- v1.9 table stage: bar-only pending, coloured circles,
+	# 4s claim (real + bluff), 5s steal give / random on expiry.
+	fast_mode = false # real 3s/4s/5s timers; actions below are instant
+	start_game(_table_demo_configs(), 20261226, PENDING_WINDOW_MS,
+		"table", [0, 1, 2, 3])
+	engine.state.play_order = [0, 1, 2, 3]
+	engine.state.current_pos = 0
+	engine.state.player_by_id(1).hand.append(EKCard.new(960, EKCard.NOPE, 0))
+	engine.state.player_by_id(0).hand.append(EKCard.new(961, EKCard.FAVOR, 0))
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 961})
+	await get_tree().process_frame
+	if not engine.pending_open() or not _table_panel.visible:
+		failures.append("v1.9 pending not on table stage")
+	if _table_center_label.text != "" or _table_countdown_label.visible \
+			or not _table_bar.visible:
+		failures.append("v1.9 table pending must be bar only, no text")
+	var circle_sb := (_profile_widgets[1]["nope"] as Button) \
+		.get_theme_stylebox("normal") as StyleBoxFlat
+	if circle_sb == null or circle_sb.corner_radius_top_left < 30:
+		failures.append("v1.9 nope button is not a circle")
+	press_nope_button(1)
+	await get_tree().process_frame
+	if _claim_pid != 1 or not _game_panel.visible or _hand_box.visible:
+		failures.append("v1.9 claim did not open peek-gated private hand")
+	_peek_anchor_down()
+	await get_tree().process_frame
+	if not _hand_box.visible:
+		failures.append("v1.9 claim hand not visible with anchor held")
+	_drag_up_play(_card_in_hand(960))
+	await get_tree().process_frame
+	if _claim_pid != -1 or not engine.pending_open() \
+			or not bool(engine.state.pending.get("is_noped", false)):
+		failures.append("v1.9 claim Nope drag did not nope the favor")
+	if not _table_panel.visible:
+		failures.append("v1.9 phone did not return to table after Nope")
+	# Bluff claim by a player with no Nope: identical claim, expiry
+	# resolves the original (noped favor -> favor proceeds).
+	press_nope_button(2)
+	if _claim_pid != 2:
+		failures.append("v1.9 bluff claim did not start")
+	_claim_expired()
+	await get_tree().process_frame
+	if engine.pending_open():
+		failures.append("v1.9 claim expiry did not resolve pending")
+	# Steal: fresh favor (the first was noped), resolve, choose
+	# victim -> 5s bar on the table.
+	var favor_actor := engine.acting_player_id()
+	engine.state.player_by_id(favor_actor).hand.append(
+		EKCard.new(962, EKCard.FAVOR, 0))
+	apply_ui_action({"type": "play_card", "player_id": favor_actor,
+		"card_id": 962})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	favor_actor = engine.acting_player_id()
+	var thief_size: int = engine.state.player_by_id(favor_actor).hand_size()
+	apply_ui_action({"type": "choose_target", "player_id": favor_actor,
+		"target_id": 1})
+	await get_tree().process_frame
+	if _steal_pid != 1 or not table_public or not _table_bar.visible:
+		failures.append("v1.9 steal victim/bar not shown on table")
+	press_nope_button(1)
+	await get_tree().process_frame
+	if not _steal_opened or _hand_box.visible:
+		failures.append("v1.9 steal hand must stay hidden until finger")
+	_peek_anchor_down()
+	await get_tree().process_frame
+	var give_id := int(_ordered_hand(1, engine.view_for(1)["players"][1]
+		.get("hand", []))[0]["id"])
+	_drag_up_play(_card_in_hand(give_id))
+	await get_tree().process_frame
+	if _steal_pid != -1 or engine.state.player_by_id(favor_actor) \
+			.hand_size() != thief_size + 1:
+		failures.append("v1.9 steal give did not transfer a card")
+	fast_mode = true
+	# Second finger taps a real button (sound toggle in settings).
+	_open_settings()
+	await get_tree().process_frame
+	var sound_before := sound_enabled
+	touch.call(0, Vector2(360, 200), true)
+	var toggle_pos := _sound_toggle_btn.get_global_rect().get_center()
+	touch.call(1, toggle_pos, true)
+	touch.call(1, toggle_pos, false)
+	if sound_enabled == sound_before:
+		failures.append("v1.8 second finger button tap did not activate")
+	set_sound_enabled(sound_before)
+	touch.call(0, Vector2(360, 200), false)
+	_settings_overlay.visible = false
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,

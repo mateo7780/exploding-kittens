@@ -285,3 +285,31 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
 - Tests: core 441, AI 881, table 60, UI smoke PASS (incl. v1.7 peek/
   gauge/defuse-timeout/explosion assertions). Screenshots normal +
   tall 720x1600 reviewed under Xvfb; emoji tofu there only.
+
+## v1.8 multitouch + large hand
+- Real multitouch everywhere via touch-index router: Peek anchor held
+  with one thumb while another finger browses/picks up/plays cards,
+  pulls the deck, taps buttons/overlays, drags seats/slider, scrolls
+  menu. Anchor release cancels gestures and hides the hand.
+- Large hand: cards shrink dynamically past 8 cards (14 cards fit with
+  readable strips), browse enlarge stronger, horizontal fan slide
+  browses without grabbing; vertical pull still picks up (no timer).
+- Tests: core 441, AI 881, table 60, UI smoke PASS incl. two-touch
+  anchor+play/deck/button/cancel and 14-card hand assertions.
+
+## v1.9 table stage (Hosein's design)
+- Phone centre-table is the neutral stage: no popup window and no
+  guide text during reaction/steal — only a draining timer bar.
+- Every Nope-able action (incl. Shuffle): 3s reaction bar on the
+  table with per-player coloured circles. Pressing your own circle
+  stops the bar and starts your 4s claim timer: hand opens privately
+  (peek-anchor finger gate, identical for a bluff), drag your Nope
+  to the centre to play it; expiry resolves the original action.
+  Bots press their circle (pulse) then play inside the window.
+- Favor steal: victim shown highlighted on the table, hand hidden
+  until they press their circle and hold the anchor; 5s to give a
+  card (bar keeps draining if the finger lifts) or the engine gives
+  a random card to the thief.
+- Tests: core 441, AI 881, table 60, UI smoke PASS incl. v1.9
+  bar-only pending, circle, real+bluff claim, steal give assertions.
+  Screenshots normal + tall 720x1600 in screenshots/v19/ reviewed.

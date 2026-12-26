@@ -34,3 +34,6 @@ theme/default_font="res://assets/fonts/Vazirmatn-Regular.ttf"
 [input_devices]
 
 pointing/emulate_touch_from_mouse=true
+# v1.8 multitouch: first touch drives Controls via mouse emulation;
+# every other finger is routed by touch index in main.gd _input.
+pointing/emulate_mouse_from_touch=true
