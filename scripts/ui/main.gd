@@ -71,6 +71,9 @@ var _pull_card: EKCardView # separated top card following the finger
 var _kitten_overlay: Control
 var _kitten_box: VBoxContainer
 var _kitten_reveal: Dictionary = {} # {player_id, card} public reveal
+const PILE_SIZE := Vector2(176, 246) # v1.5: centre piles enlarged (was 138x193)
+var _draw_reveal_active := false # v1.5: drawn card shown privately before pass cover
+var _draw_reveal_for := -1
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
@@ -289,6 +292,11 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"kitten":
 			engine.state.draw_pile.push_front(
 				EKCard.new(950, EKCard.EXPLODING_KITTEN, 0))
+			apply_ui_action({"type": "draw_card", "player_id": 0})
+		"drawreveal":
+			fast_mode = false # real flip timing so the face is mid-reveal
+			engine.state.draw_pile.push_front(
+				EKCard.new(951, EKCard.SKIP, 0))
 			apply_ui_action({"type": "draw_card", "player_id": 0})
 	await get_tree().create_timer(0.45).timeout
 
@@ -1473,6 +1481,8 @@ func start_game(p_configs: Array, seed_value := 0,
 	_browse_id = -1
 	_deck_pull = {}
 	_kitten_reveal = {}
+	_draw_reveal_active = false
+	_draw_reveal_for = -1
 	_clear_pair_ghost()
 	_clear_pull_card()
 	if _kitten_overlay != null:
@@ -1531,6 +1541,11 @@ func _process(delta: float) -> void:
 ## Decide what happens next: cover screen, AI move, Nope bots, result.
 func _drive() -> void:
 	if engine == null:
+		return
+	# v1.5: the drawer sees their drawn card privately first; the
+	# pass cover / table return waits until the reveal finishes.
+	if _draw_reveal_active:
+		_refresh()
 		return
 	# Kitten reveal is public and stays until dismissed; bots wait.
 	if not _kitten_reveal.is_empty() \
@@ -1702,7 +1717,8 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 		if String(action.get("type", "")) == "draw_card" \
 				and actor >= 0 and not is_human(actor):
 			_animate_bot_draw(actor)
-		if game_mode == "table" and not table_public:
+		if game_mode == "table" and not table_public \
+				and not _draw_reveal_active:
 			# v1.4: no «put the phone in the middle» lock. If the same
 			# player must continue privately (kitten defuse position,
 			# future peek, target choice) the phone stays with them —
@@ -1955,13 +1971,13 @@ func _refresh_piles(view: Dictionary) -> void:
 	_sig_piles = sig
 	if _pile_widgets.is_empty():
 		_clear_box(_piles_row)
-		var draw_view := EKCardView.new({}, true, Vector2(138, 193))
+		var draw_view := EKCardView.new({}, true, PILE_SIZE)
 		var draw_col := _pile_column("دستهٔ کشیدن", draw_view, "")
 		# v1.4: the deck itself is the draw control (pull toward hand).
 		draw_view.disabled = false
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
 		_piles_row.add_child(draw_col)
-		var discard_view := EKCardView.new({}, true, Vector2(138, 193))
+		var discard_view := EKCardView.new({}, true, PILE_SIZE)
 		var discard_col := _pile_column("دورریز", discard_view, "")
 		_piles_row.add_child(discard_col)
 		var info_label := _label("", 21, true)
@@ -2651,7 +2667,10 @@ func _fan_release(pos: Vector2) -> void:
 	_browse_id = -1
 	_clear_pair_ghost()
 	if state == "picked":
-		if _play_zone_rect().grow(30.0).has_point(pos) \
+		# v1.5: dropping on the discard pile plays the card (the
+		# centre play zone still works too).
+		if (_play_zone_rect().grow(30.0).has_point(pos)
+				or _discard_global_rect().grow(36.0).has_point(pos)) \
 				and _card_playable_now(card):
 			_drag_up_play(card)
 			return
@@ -2705,6 +2724,15 @@ func _play_zone_rect() -> Rect2:
 		Vector2(w, 185.0))
 
 
+func _discard_global_rect() -> Rect2:
+	if _pile_widgets.has("discard_view"):
+		var dv = _pile_widgets["discard_view"]
+		if dv != null and is_instance_valid(dv):
+			return (dv as Control).get_global_rect()
+	var vp := get_viewport_rect().size
+	return Rect2(Vector2(vp.x * 0.5 + 12, vp.y * 0.30), PILE_SIZE)
+
+
 func _update_play_zone() -> void:
 	if _play_zone == null:
 		return
@@ -2712,14 +2740,26 @@ func _update_play_zone() -> void:
 		and String(_drag.get("state", "")) == "picked" \
 		and _card_playable_now(_drag.get("card", {}))
 	_play_zone.visible = show
+	if _pile_widgets.has("discard_view"):
+		var dv = _pile_widgets["discard_view"]
+		if dv != null and is_instance_valid(dv):
+			if show and _discard_global_rect().grow(36.0).has_point(
+					_drag.get("last", Vector2.ZERO)):
+				(dv as Control).modulate = Color(1.35, 1.35, 0.9)
+			elif engine != null and engine.state.discard_pile.is_empty():
+				(dv as Control).modulate = Color(0.35, 0.35, 0.4, 0.6)
+			else:
+				(dv as Control).modulate = Color.WHITE
 	if not show:
 		return
 	var rect := _play_zone_rect()
 	_play_zone.position = rect.position
 	_play_zone.size = rect.size
 	var card: Dictionary = _drag["card"]
-	var inside := rect.grow(30.0).has_point(_drag.get("last", Vector2.ZERO))
-	var text := "🃏 رها کن تا بازی شود"
+	var inside := rect.grow(30.0).has_point(_drag.get("last", Vector2.ZERO)) \
+		or _discard_global_rect().grow(36.0).has_point(
+			_drag.get("last", Vector2.ZERO))
+	var text := "🃏 روی دورریز رها کن تا بازی شود"
 	if String(card.get("name", "")) == "cat_card":
 		text = "🐱🐱 جفت گربه ×۲ — رها کن تا بدزدی!"
 	elif engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
@@ -2737,7 +2777,7 @@ func _deck_global_rect() -> Rect2:
 		if dv != null and is_instance_valid(dv):
 			return (dv as Control).get_global_rect()
 	var vp := get_viewport_rect().size
-	return Rect2(Vector2(vp.x * 0.5 - 69, vp.y * 0.30), Vector2(138, 193))
+	return Rect2(Vector2(vp.x * 0.5 - PILE_SIZE.x - 12, vp.y * 0.30), PILE_SIZE)
 
 
 func _deck_press(pos: Vector2) -> void:
@@ -2812,7 +2852,7 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	var rect := _deck_global_rect()
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	view.z_index = 220
+	view.z_index = 1100 # above overlays: drawer must see the face
 	view.z_as_relative = false
 	view.position = rect.position
 	view.pivot_offset = rect.size * 0.5
@@ -2830,6 +2870,17 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	tw.tween_interval(0.05 if fast_mode else 0.35)
 	tw.tween_property(view, "modulate:a", 0.0, 0.2)
 	tw.tween_callback(view.queue_free)
+	_finish_draw_reveal_later(_generation)
+
+
+func _finish_draw_reveal_later(gen: int) -> void:
+	await get_tree().create_timer(0.1 if fast_mode else 1.25).timeout
+	if gen != _generation or engine == null:
+		return
+	_draw_reveal_active = false
+	_draw_reveal_for = -1
+	_refresh()
+	_drive()
 
 
 ## Bots pull the top card back to their seat, face never shown.
@@ -2838,7 +2889,7 @@ func _animate_bot_draw(pid: int) -> void:
 	var start := rect.position
 	if game_mode == "table" and table_public:
 		var vp := get_viewport_rect().size
-		start = Vector2(vp.x * 0.5 - 69, vp.y * 0.42)
+		start = Vector2(vp.x * 0.5 - PILE_SIZE.x * 0.5, vp.y * 0.42)
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 215
@@ -2846,7 +2897,7 @@ func _animate_bot_draw(pid: int) -> void:
 	view.position = start
 	view.pivot_offset = rect.size * 0.5
 	add_child(view)
-	var dest := Vector2(get_viewport_rect().size.x * 0.5 - 69, 60.0)
+	var dest := Vector2(get_viewport_rect().size.x * 0.5 - PILE_SIZE.x * 0.5, 60.0)
 	if _seat_positions.has(pid):
 		var frac: Vector2 = _seat_positions[pid]
 		dest = frac * get_viewport_rect().size - rect.size * 0.5
@@ -2922,8 +2973,11 @@ func _refresh_overlays(view: Dictionary) -> void:
 		and game_mode != "table"
 	if _nope_overlay.visible and rebuild:
 		_build_nope()
+	# v1.5: one panel at a time — while the kitten reveal is up, the
+	# defuse/target/future panels stay hidden (they overlapped unreadably).
 	var human_stage := acting >= 0 and is_human(acting) \
 		and viewer_id == acting and _cover_mode == "" \
+		and _kitten_reveal.is_empty() \
 		and not engine.pending_open() \
 		and not (game_mode == "table" and table_public)
 	_target_overlay.visible = human_stage and stage in [
@@ -3211,6 +3265,8 @@ func _drain_events_to_log() -> void:
 		elif String(event.get("type", "")) == "card_drawn" \
 				and int(event.get("player_id", -1)) == viewer_id \
 				and viewer_id >= 0 and is_human(viewer_id):
+			_draw_reveal_active = true
+			_draw_reveal_for = viewer_id
 			_animate_drawn_flip(event.get("card", {}))
 		if event.has("visible_to"):
 			continue
@@ -3490,6 +3546,8 @@ func run_smoke() -> bool:
 	_refresh()
 	if _hand_box.visible:
 		failures.append("v1.4 kitten reveal leaves hand visible")
+	if _defuse_overlay.visible:
+		failures.append("v1.5 defuse panel overlaps kitten reveal")
 	_kitten_reveal = {}
 	_kitten_overlay.visible = false
 	_sig_overlays = ""
@@ -3497,6 +3555,65 @@ func run_smoke() -> bool:
 	if engine.state.stage == EKGameState.STAGE_DEFUSE \
 			and not _defuse_overlay.visible:
 		failures.append("v1.4 defuse overlay not shown after reveal")
+	# v1.5: enlarged piles, discard-pile drop plays, draw reveal
+	# happens privately BEFORE the pass cover.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+	], 31337, 400)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _deck_global_rect().size.x < 170.0 \
+			or _discard_global_rect().size.x < 170.0:
+		failures.append("v1.5 centre piles not enlarged")
+	var drawer := engine.acting_player_id()
+	_cover_mode = ""
+	viewer_id = drawer
+	_refresh()
+	engine.state.draw_pile.push_front(EKCard.new(970, EKCard.SKIP, 0))
+	apply_ui_action({"type": "draw_card", "player_id": drawer})
+	if not _draw_reveal_active or _draw_reveal_for != drawer:
+		failures.append("v1.5 draw reveal not active for drawer")
+	if _cover_mode != "" or viewer_id != drawer:
+		failures.append("v1.5 pass cover came before draw reveal")
+	await get_tree().create_timer(0.35).timeout
+	if _draw_reveal_active:
+		failures.append("v1.5 draw reveal never finished")
+	if human_count() > 1 and engine.acting_player_id() != drawer \
+			and _cover_mode != "pass":
+		failures.append("v1.5 pass cover missing after draw reveal")
+	# Discard drop: pick up a playable card, release on discard pile.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "انسان"},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+	], 20261227, 400)
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	viewer_id = 0
+	engine.state.player_by_id(0).hand = [
+		EKCard.new(971, EKCard.ATTACK, 0),
+		EKCard.new(972, EKCard.DEFUSE, 0)]
+	_hand_order[0] = [971, 972]
+	_sig_hand = ""
+	_sig_piles = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	for cid in _fan_targets.keys():
+		var cv1 = _hand_views.get(cid)
+		if cv1 != null and is_instance_valid(cv1):
+			cv1.position = _fan_targets[cid]["pos"]
+	_fan_press(_card_centre_global(971), _card_in_hand(971))
+	_drag["still_since"] = Time.get_ticks_msec() - HOLD_PICKUP_MS - 50
+	_maybe_pickup()
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.5 pickup failed for discard-drop test")
+	var discard_before: int = engine.state.discard_pile.size()
+	_fan_motion(_discard_global_rect().get_center(), Vector2(0, -300))
+	_fan_release(_discard_global_rect().get_center())
+	if engine.state.discard_pile.size() != discard_before + 1 \
+			and not engine.pending_open():
+		failures.append("v1.5 drop on discard pile did not play card")
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,
