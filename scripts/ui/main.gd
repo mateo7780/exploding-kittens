@@ -98,6 +98,17 @@ var _kitten_token := 0 # v1.14 auto-dismiss guard
 # size as a fan card (was 176x246, fan was ~214x300).
 const CARD_SIZE := Vector2(196, 274)
 const PILE_SIZE := CARD_SIZE
+# v1.15 senior-design palette: deep felt, warm cream type, one gold
+# accent, restrained red only for danger. Every surface uses these.
+const C_FELT := Color(0.055, 0.10, 0.075)
+const C_FELT_LIT := Color(0.13, 0.22, 0.16)
+const C_SURFACE := Color(0.10, 0.14, 0.12, 0.96)
+const C_SURFACE_2 := Color(0.14, 0.19, 0.16, 0.96)
+const C_CREAM := Color(0.98, 0.95, 0.88)
+const C_MUTED := Color(0.98, 0.95, 0.88, 0.68)
+const C_GOLD := Color(0.96, 0.78, 0.36)
+const C_RED := Color(0.82, 0.24, 0.16)
+const C_TEAL := Color(0.16, 0.62, 0.52)
 var _draw_anim_from := Vector2.INF # v1.11: where the pulled card was released
 var _last_draw_anim := {} # {from, to} of the last drawn-card flight (smoke)
 var _draw_reveal_active := false # v1.5: drawn card shown privately before pass cover
@@ -628,7 +639,7 @@ func _open_settings() -> void:
 	_click()
 	_clear_box(_settings_box)
 	_settings_box.add_child(_label("⚙️ تنظیمات", 36, true))
-	_sound_toggle_btn = _big_button("", Color(0.25, 0.25, 0.38))
+	_sound_toggle_btn = _big_button("", C_SURFACE_2)
 	_sound_toggle_btn.custom_minimum_size = Vector2(0, 84)
 	_sound_toggle_btn.pressed.connect(func() -> void:
 		set_sound_enabled(not sound_enabled))
@@ -636,7 +647,7 @@ func _open_settings() -> void:
 	_refresh_sound_toggle()
 	_settings_box.add_child(_label(
 		"صدای «دید»ی دکمه‌ها پیش‌فرض خاموش است؛\nاینجا می‌توانی روشنش کنی و انتخابت ذخیره می‌شود.", 21))
-	var close := _big_button("✅ بستن", Color(0.16, 0.55, 0.30))
+	var close := _big_button("✅ بستن", C_TEAL)
 	close.pressed.connect(func() -> void:
 		_settings_overlay.visible = false
 		_click())
@@ -724,12 +735,13 @@ func _label(text: String, size := 24, bold := false,
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if text.length() > 60 \
 		else TextServer.AUTOWRAP_OFF
 	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", C_CREAM)
 	if bold and _font_bold != null:
 		l.add_theme_font_override("font", _font_bold)
 	return l
 
 
-func _big_button(text: String, color := Color(0.75, 0.18, 0.18)) -> Button:
+func _big_button(text: String, color := C_RED) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = Vector2(0, 72)
@@ -741,11 +753,16 @@ func _big_button(text: String, color := Color(0.75, 0.18, 0.18)) -> Button:
 		sb.bg_color = color if state != "disabled" else Color(0.3, 0.3, 0.35)
 		if state == "pressed":
 			sb.bg_color = color.darkened(0.25)
-		sb.set_corner_radius_all(16)
+		sb.set_corner_radius_all(20)
+		sb.set_border_width_all(1)
+		sb.border_color = Color(1, 1, 1, 0.16)
+		sb.shadow_color = Color(0, 0, 0, 0.35)
+		sb.shadow_size = 6
+		sb.shadow_offset = Vector2(0, 3)
 		sb.content_margin_top = 10
 		sb.content_margin_bottom = 10
 		b.add_theme_stylebox_override(state, sb)
-	b.add_theme_color_override("font_color", Color.WHITE)
+	b.add_theme_color_override("font_color", C_CREAM)
 	b.add_theme_color_override("font_disabled_color", Color(0.75, 0.75, 0.8))
 	return b
 
@@ -753,7 +770,7 @@ func _big_button(text: String, color := Color(0.75, 0.18, 0.18)) -> Button:
 func _panel_style(color: Color) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
-	sb.set_corner_radius_all(18)
+	sb.set_corner_radius_all(24)
 	sb.set_content_margin_all(18)
 	return sb
 
@@ -765,8 +782,8 @@ func _build_ui() -> void:
 	# the centre fading to dark edges (original-game inspired, own art).
 	var bg := TextureRect.new()
 	var grad := Gradient.new()
-	grad.set_color(0, Color(0.36, 0.24, 0.13))
-	grad.set_color(1, Color(0.10, 0.06, 0.04))
+	grad.set_color(0, C_FELT_LIT)
+	grad.set_color(1, C_FELT)
 	var gtex := GradientTexture2D.new()
 	gtex.gradient = grad
 	gtex.fill = GradientTexture2D.FILL_RADIAL
@@ -900,20 +917,24 @@ func _build_v17_nodes() -> void:
 	_defuse_target.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_defuse_target.z_index = 310
 	_defuse_target.z_as_relative = false
-	var dsb := _panel_style(Color(0.75, 0.12, 0.08, 0.90))
-	dsb.set_border_width_all(5)
-	dsb.border_color = Color(1.0, 0.45, 0.20)
+	# v1.15: no separate centre target — Defuse is dragged onto the
+	# discard pile like every other card. This is only a slim
+	# countdown strip; the discard itself highlights (see
+	# _update_play_zone / _process pulse).
+	var dsb := _panel_style(Color(0.16, 0.07, 0.06, 0.94))
+	dsb.set_border_width_all(2)
+	dsb.border_color = Color(0.96, 0.40, 0.22, 0.9)
 	_defuse_target.add_theme_stylebox_override("panel", dsb)
 	var dbox := VBoxContainer.new()
 	dbox.add_theme_constant_override("separation", 6)
-	_defuse_count_label = _label("", 44, true)
+	_defuse_count_label = _label("", 30, true)
 	_defuse_count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(_defuse_count_label)
-	var dlabel := _label("🧯 کارت «خنثی» را سریع بکش اینجا!", 26, true)
+	var dlabel := _label("🧯 «خنثی» را روی دورریز بکش!", 24, true)
 	dlabel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(dlabel)
 	_defuse_bar = ProgressBar.new()
-	_defuse_bar.custom_minimum_size = Vector2(0, 30)
+	_defuse_bar.custom_minimum_size = Vector2(0, 14)
 	_defuse_bar.show_percentage = false
 	_defuse_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(_defuse_bar)
@@ -943,8 +964,8 @@ func _build_v17_nodes() -> void:
 	_turn_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_turn_banner.offset_left = -180
 	_turn_banner.offset_right = 180
-	_turn_banner.offset_top = 164
-	_turn_banner.offset_bottom = 210
+	_turn_banner.offset_top = 158
+	_turn_banner.offset_bottom = 202
 	_turn_banner_label = _label("", 32, true)
 	_turn_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_turn_banner.add_child(_turn_banner_label)
@@ -986,16 +1007,16 @@ func _make_overlay() -> Control:
 	# otherwise a privacy/pass cover leaks the hand it is meant to hide.
 	dim.z_index = 1000
 	dim.z_as_relative = false
-	dim.color = Color(0, 0, 0, 0.78)
+	dim.color = Color(0.02, 0.04, 0.03, 0.82)
 	add_child(dim)
 	_full_rect(dim)
 	var center := CenterContainer.new()
 	dim.add_child(center)
 	_full_rect(center)
 	var panel := PanelContainer.new()
-	var psb := _panel_style(Color(0.16, 0.11, 0.08, 0.98))
-	psb.set_border_width_all(4) # v1.7 framed panels, original-style
-	psb.border_color = Color(0.85, 0.62, 0.25)
+	var psb := _panel_style(C_SURFACE)
+	psb.set_border_width_all(1)
+	psb.border_color = Color(C_GOLD, 0.45)
 	psb.shadow_color = Color(0, 0, 0, 0.6)
 	psb.shadow_size = 16
 	panel.add_theme_stylebox_override("panel", psb)
@@ -1063,20 +1084,20 @@ func _build_menu() -> void:
 	box.add_child(_slots_box)
 	_rebuild_slots()
 
-	var start := _big_button("🎮 شروع بازی", Color(0.75, 0.18, 0.18))
+	var start := _big_button("🎮 شروع بازی", C_RED)
 	start.custom_minimum_size = Vector2(0, 88)
 	start.pressed.connect(func() -> void:
 		_click()
 		_start_from_menu())
 	box.add_child(start)
 
-	var settings_btn := _big_button("⚙️ تنظیمات", Color(0.25, 0.25, 0.38))
+	var settings_btn := _big_button("⚙️ تنظیمات", C_SURFACE_2)
 	settings_btn.custom_minimum_size = Vector2(0, 72)
 	settings_btn.pressed.connect(_open_settings)
 	box.add_child(settings_btn)
 
 	var how := PanelContainer.new()
-	how.add_theme_stylebox_override("panel", _panel_style(Color(0.15, 0.14, 0.22)))
+	how.add_theme_stylebox_override("panel", _panel_style(C_SURFACE))
 	var how_label := _label(HOW_TO_PLAY, 21, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	how.add_child(how_label)
 	box.add_child(how)
@@ -1096,10 +1117,10 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🧯 خنثی: فقط هنگام کشیدن گربهٔ انفجاری؛ گربه را مخفیانه هر جای دسته برمی‌گردانی.
 
 هیچ پنجرهٔ «من بازیکن فلان هستم»ی نیست؛ فقط بنر کوتاه «نوبت …» می‌آید و دست هرکس تا وقتی شست خودش روی نوار سمت چپ وسط صفحه نباشد مخفی می‌ماند. کشیدن کارت از دستهٔ وسط به شست نیاز ندارد.
-🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
-🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش وسط صفحه تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
+🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و مسیر مینیمال دور میز همه را وصل می‌کند و بخش روشن، رسیدن نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
+🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش روی دورریز تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
 👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار رنگی سمت چپ وسط صفحه را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
-💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! تایمر بلافاصله شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
+💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی روی دورریز؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! تایمر بلافاصله شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
 🎲 کنار دسته «شانس گربه» همیشه معلوم است و بعد از هر انفجار خلاصهٔ آنچه مانده ۵ ثانیه نشان داده می‌شود.
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
@@ -1184,7 +1205,7 @@ func _build_game() -> void:
 	_game_panel.add_child(box)
 
 	var top := HBoxContainer.new()
-	var menu_btn := _big_button("🏠 منو", Color(0.25, 0.25, 0.38))
+	var menu_btn := _big_button("🏠 منو", C_SURFACE_2)
 	menu_btn.custom_minimum_size = Vector2(140, 56)
 	menu_btn.pressed.connect(func() -> void:
 		_click()
@@ -1193,7 +1214,7 @@ func _build_game() -> void:
 	var title := _label("🐱 Exploding Cats", 28, true)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
-	var gear := _big_button("⚙️", Color(0.25, 0.25, 0.38))
+	var gear := _big_button("⚙️", C_SURFACE_2)
 	gear.custom_minimum_size = Vector2(72, 56)
 	gear.pressed.connect(_open_settings)
 	top.add_child(gear)
@@ -1236,7 +1257,7 @@ func _build_game() -> void:
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
-	_play_button = _big_button("بازی کن", Color(0.16, 0.55, 0.30))
+	_play_button = _big_button("بازی کن", C_TEAL)
 	_play_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_play_button.pressed.connect(_on_play_button)
 	actions.add_child(_play_button)
@@ -1265,6 +1286,95 @@ func _build_game() -> void:
 
 
 # ------------------------------------------------- seating + table mode
+
+## v1.15 centre-table still life: deck (left) + discard (right)
+## ALWAYS visible at the table centre — seating, table stage and
+## game — with the ring kitten gauge floating in the gap above
+## them. `live` values come from the engine when a game exists;
+## before that it shows the fresh-game state (full deck, empty
+## discard, starting chance) so the seating screen is never empty.
+var _seating_piles: Control
+var _table_piles: Control
+
+func _make_center_piles(pile_size: Vector2) -> Control:
+	var root := Control.new()
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.custom_minimum_size = Vector2(pile_size.x * 2.0 + 26.0,
+		pile_size.y + 78.0)
+	root.size = root.custom_minimum_size
+	root.set_meta("pile_size", pile_size)
+	var deck := EKCardView.new({}, true, pile_size)
+	deck.name = "deck"
+	deck.disabled = true
+	deck.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	deck.rotation_degrees = 2.0
+	deck.position = Vector2(0, 40)
+	root.add_child(deck)
+	var discard := EKCardView.new({}, false, pile_size)
+	discard.name = "discard"
+	discard.disabled = true
+	discard.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	discard.rotation_degrees = -3.0
+	discard.position = Vector2(pile_size.x + 26.0, 40)
+	discard.modulate = Color(0.4, 0.45, 0.42, 0.55)
+	root.add_child(discard)
+	var gauge := EKKittenGauge.new(Vector2(104, 104))
+	gauge.name = "gauge"
+	gauge.position = Vector2(pile_size.x - 39.0, -18)
+	gauge.z_index = 5
+	root.add_child(gauge)
+	var deck_cap := _label("", 18, true)
+	deck_cap.name = "deck_cap"
+	deck_cap.position = Vector2(0, pile_size.y + 42.0)
+	deck_cap.size = Vector2(pile_size.x, 26)
+	deck_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(deck_cap)
+	var disc_cap := _label("", 18, true)
+	disc_cap.name = "disc_cap"
+	disc_cap.position = Vector2(pile_size.x + 26.0, pile_size.y + 42.0)
+	disc_cap.size = Vector2(pile_size.x, 26)
+	disc_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(disc_cap)
+	_refresh_center_piles(root)
+	return root
+
+
+func _refresh_center_piles(root: Control) -> void:
+	if root == null or not is_instance_valid(root):
+		return
+	var deck_n := 0
+	var disc_n := 0
+	var top := {}
+	var pct := 0
+	if engine != null:
+		deck_n = engine.state.draw_pile.size()
+		disc_n = engine.state.discard_pile.size()
+		if disc_n > 0:
+			var c = engine.state.discard_pile[disc_n - 1]
+			top = {"id": c.id, "name": c.card_name, "variant": c.variant}
+		pct = int(_kitten_chance()["percent"])
+	else:
+		# Fresh game preview for the seating screen.
+		var n := maxi(2, configs.size())
+		deck_n = 45 - 8 * n + (n - 1) + mini(6 - n, 2)
+		pct = int(round(100.0 * float(n - 1) / float(maxi(1, deck_n))))
+	var discard := root.get_node_or_null("discard") as EKCardView
+	if discard != null:
+		discard.set_card(top, false)
+		discard.modulate = Color.WHITE if disc_n > 0 \
+			else Color(0.4, 0.45, 0.42, 0.55)
+	var gauge := root.get_node_or_null("gauge") as EKKittenGauge
+	if gauge != null:
+		gauge.set_percent(pct, "٪" + fa_num(pct))
+	var deck_cap := root.get_node_or_null("deck_cap") as Label
+	if deck_cap != null:
+		deck_cap.text = "دسته · %s" % fa_num(deck_n)
+	var disc_cap := root.get_node_or_null("disc_cap") as Label
+	if disc_cap != null:
+		disc_cap.text = "دورریز" if disc_n == 0 \
+			else "دورریز · %s" % fa_num(disc_n)
+
+
 
 func _build_seating_panel() -> void:
 	_seating_panel = Control.new()
@@ -1319,51 +1429,50 @@ func _rebuild_seating() -> void:
 		_seating_panel.remove_child(child)
 		child.queue_free()
 	var bg := ColorRect.new()
-	bg.color = Color(0.09, 0.14, 0.10)
+	bg.color = C_FELT
 	_full_rect(bg)
 	_seating_panel.add_child(bg)
 	_seating_arrow = EKTurnArrow.new()
 	_seating_panel.add_child(_seating_arrow)
-	var title := _label("🪑 چیدمان دور میز", 34, true)
-	title.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	title.offset_left = -300
-	title.offset_right = 300
-	title.offset_top = 268
-	_seating_panel.add_child(title)
-	var hint := _label("کارت هر بازیکن را بکش و هرجای میز که نشسته بگذار؛\nفلش، ترتیب نوبت را نشان می‌دهد.", 22)
-	hint.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	hint.offset_left = -330
-	hint.offset_right = 330
-	hint.offset_top = 318
-	_seating_panel.add_child(hint)
+	# v1.15 minimal: no title/hint block fighting the top seat;
+	# the path, piles and order line explain the screen.
 	_seating_order_label = _label("", 21, true)
 	_seating_order_label.set_anchors_preset(Control.PRESET_CENTER)
 	_seating_order_label.offset_left = -330
 	_seating_order_label.offset_right = 330
-	_seating_order_label.offset_top = -64
-	_seating_order_label.offset_bottom = -20
+	_seating_order_label.offset_top = 172
+	_seating_order_label.offset_bottom = 212
 	_seating_panel.add_child(_seating_order_label)
-	var confirm := _big_button("✅ همین‌طور شروع کن", Color(0.16, 0.55, 0.30))
+	var confirm := _big_button("✅ همین‌طور شروع کن", C_TEAL)
 	confirm.set_anchors_preset(Control.PRESET_CENTER)
 	confirm.offset_left = -190
 	confirm.offset_right = 190
-	confirm.offset_top = 44
-	confirm.offset_bottom = 132
+	confirm.offset_top = 224
+	confirm.offset_bottom = 300
 	confirm.pressed.connect(func() -> void:
 		_click()
 		_seating_panel.visible = false
 		start_game(configs, 0, PENDING_WINDOW_MS, "table", seat_order))
 	_seating_panel.add_child(confirm)
-	var back := _big_button("🏠 برگشت", Color(0.25, 0.25, 0.38))
+	var back := _big_button("🏠 برگشت", C_SURFACE_2)
 	back.set_anchors_preset(Control.PRESET_CENTER)
 	back.offset_left = -120
 	back.offset_right = 120
-	back.offset_top = 146
-	back.offset_bottom = 210
+	back.offset_top = 312
+	back.offset_bottom = 372
 	back.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
 	_seating_panel.add_child(back)
+	# v1.15: centre piles + ring gauge always on the table, even
+	# while seating (the screen used to be an empty void).
+	_seating_piles = _make_center_piles(Vector2(150, 210))
+	_seating_piles.set_anchors_preset(Control.PRESET_CENTER)
+	_seating_piles.offset_left = -163
+	_seating_piles.offset_right = 163
+	_seating_piles.offset_top = -150
+	_seating_piles.offset_bottom = 146
+	_seating_panel.add_child(_seating_piles)
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
 		view_size = Vector2(720, 1280)
@@ -1383,16 +1492,16 @@ func _update_seating_preview() -> void:
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
 		view_size = Vector2(720, 1280)
-	var centre := view_size * 0.5
 	if seat_order.size() >= 2:
-		var a: Vector2 = _seat_positions[int(seat_order[0])]
-		var b: Vector2 = _seat_positions[int(seat_order[1])]
-		var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
-		var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
-		var dir := (pb - pa).normalized()
-		_seating_arrow.set_segment(pa + dir * 115.0, pb - dir * 118.0,
-			centre)
+		# v1.15: minimal closed path through every seat; lit
+		# segment = first -> second in the current order.
+		var pts: Array = []
+		for pid in seat_order:
+			var a: Vector2 = _seat_positions[int(pid)]
+			pts.append(Vector2(a.x * view_size.x, a.y * view_size.y))
+		_seating_arrow.set_path(pts, 0, 1)
 		_seating_arrow.visible = true
+	_refresh_center_piles(_seating_piles)
 	if _seating_order_label != null and is_instance_valid(_seating_order_label):
 		var names: Array[String] = []
 		for pid in seat_order:
@@ -1495,8 +1604,12 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	var panel := PanelContainer.new()
 	_full_rect(panel)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	panel.add_theme_stylebox_override("panel",
-		_panel_style(EKTableLayout.color_for(pid).darkened(0.45)))
+	var psb := _panel_style(C_SURFACE)
+	psb.set_border_width_all(2)
+	psb.border_color = Color(EKTableLayout.color_for(pid), 0.85)
+	psb.shadow_color = Color(0, 0, 0, 0.45)
+	psb.shadow_size = 10
+	panel.add_theme_stylebox_override("panel", psb)
 	root.add_child(panel)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 4)
@@ -1579,7 +1692,7 @@ func _rebuild_table() -> void:
 		child.queue_free()
 	_profile_widgets.clear()
 	var bg := ColorRect.new()
-	bg.color = Color(0.09, 0.14, 0.10)
+	bg.color = C_FELT
 	_full_rect(bg)
 	_table_panel.add_child(bg)
 	_table_arrow = EKTurnArrow.new()
@@ -1589,13 +1702,19 @@ func _rebuild_table() -> void:
 		view_size = Vector2(720, 1280)
 	var centre := VBoxContainer.new()
 	centre.set_anchors_preset(Control.PRESET_CENTER)
-	centre.offset_left = -175
-	centre.offset_right = 175
-	centre.offset_top = -210
-	centre.offset_bottom = 210
+	centre.offset_left = -190
+	centre.offset_right = 190
+	centre.offset_top = -268
+	centre.offset_bottom = 268
 	centre.alignment = BoxContainer.ALIGNMENT_CENTER
 	centre.add_theme_constant_override("separation", 8)
 	_table_panel.add_child(centre)
+	# v1.15: deck + discard + ring gauge always at table centre.
+	_table_piles = _make_center_piles(Vector2(138, 193))
+	var piles_centre := CenterContainer.new()
+	piles_centre.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	piles_centre.add_child(_table_piles)
+	centre.add_child(piles_centre)
 	_table_card_holder = HBoxContainer.new()
 	_table_card_holder.alignment = BoxContainer.ALIGNMENT_CENTER
 	centre.add_child(_table_card_holder)
@@ -1609,7 +1728,7 @@ func _rebuild_table() -> void:
 	centre.add_child(_table_bar)
 	_table_countdown_label = _label("", 38, true)
 	centre.add_child(_table_countdown_label)
-	var menu_btn := _big_button("🏠", Color(0.25, 0.25, 0.38))
+	var menu_btn := _big_button("🏠", C_SURFACE_2)
 	menu_btn.set_anchors_preset(Control.PRESET_CENTER)
 	menu_btn.offset_left = -132
 	menu_btn.offset_right = -52
@@ -1620,7 +1739,7 @@ func _rebuild_table() -> void:
 		_show_menu())
 	_table_panel.add_child(menu_btn)
 	var edit_btn := _big_button("✏️ چیدمان" if not _edit_layout else "✅ تمام",
-		Color(0.45, 0.35, 0.10) if _edit_layout else Color(0.25, 0.25, 0.38))
+		Color(0.45, 0.35, 0.10) if _edit_layout else C_SURFACE_2)
 	edit_btn.set_anchors_preset(Control.PRESET_CENTER)
 	edit_btn.offset_left = -44
 	edit_btn.offset_right = 96
@@ -1632,7 +1751,7 @@ func _rebuild_table() -> void:
 		_edit_layout = not _edit_layout
 		_rebuild_table())
 	_table_panel.add_child(edit_btn)
-	var gear := _big_button("⚙️", Color(0.25, 0.25, 0.38))
+	var gear := _big_button("⚙️", C_SURFACE_2)
 	gear.set_anchors_preset(Control.PRESET_CENTER)
 	gear.offset_left = 104
 	gear.offset_right = 164
@@ -1680,13 +1799,15 @@ func _refresh_table() -> void:
 				and engine.owed_turns() > 1:
 			lines.append("⚔️×%s" % fa_num(engine.owed_turns()))
 		(w["info"] as Label).text = " · ".join(lines)
-		var color := EKTableLayout.color_for(pid).darkened(0.45)
+		var color := C_SURFACE
 		if not player.is_alive:
-			color = Color(0.22, 0.22, 0.24)
+			color = Color(0.10, 0.10, 0.11, 0.96)
 			(w["root"] as Control).modulate = Color(0.55, 0.55, 0.58)
 		else:
 			(w["root"] as Control).modulate = Color.WHITE
 		var sb := _panel_style(color)
+		sb.set_border_width_all(2)
+		sb.border_color = Color(EKTableLayout.color_for(pid), 0.85)
 		if pid == _steal_pid and player.is_alive:
 			sb.set_border_width_all(8)
 			sb.border_color = Color(1.0, 0.35, 0.25)
@@ -1695,8 +1816,8 @@ func _refresh_table() -> void:
 		elif pid == current and player.is_alive \
 				and st.phase == EKGameState.PHASE_PLAY:
 			sb.set_border_width_all(7)
-			sb.border_color = Color(1.0, 0.85, 0.25)
-			sb.shadow_color = Color(1.0, 0.85, 0.25, 0.55)
+			sb.border_color = C_GOLD
+			sb.shadow_color = Color(C_GOLD, 0.55)
 			sb.shadow_size = 12
 		elif pid == nxt and player.is_alive:
 			sb.set_border_width_all(4)
@@ -1711,6 +1832,7 @@ func _refresh_table() -> void:
 	for child in _table_card_holder.get_children():
 		_table_card_holder.remove_child(child)
 		child.queue_free()
+	_refresh_center_piles(_table_piles)
 	_update_table_arrow()
 	if st.phase == EKGameState.PHASE_GAME_OVER:
 		_table_center_label.text = "🏆 %s برنده شد!" % player_label(st.winner_id)
@@ -1740,7 +1862,7 @@ func _refresh_table() -> void:
 			_table_bar.value = maxf(0.0, _steal_time_left)
 		if acting >= 0 and is_human(acting) and _steal_pid < 0:
 			var pickup := _big_button("📱 من %s هستم" % player_label(acting),
-				EKTableLayout.color_for(acting).darkened(0.15))
+				C_SURFACE_2)
 			pickup.pressed.connect(func() -> void: _pick_up_phone(acting))
 			_table_card_holder.add_child(pickup)
 
@@ -1763,14 +1885,23 @@ func _update_table_arrow() -> void:
 			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		_table_arrow.visible = false
 		return
-	var a: Vector2 = _seat_positions.get(prev, Vector2(0.5, 0.88))
-	var b: Vector2 = _seat_positions.get(current, Vector2(0.5, 0.12))
-	var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
-	var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
-	# v1.11 exact seat-edge arrow; v1.12 prev seat -> current seat,
-	# tip touches the current player (profile card 250x150).
-	var dir := (pb - pa).normalized()
-	_table_arrow.set_segment(pa + dir * 115.0, pb - dir * 118.0, centre)
+	# v1.15: minimal closed path connecting ALL players; only the
+	# prev -> current segment is lit («نوبت رسید به این»).
+	var pts: Array = []
+	var hi_from := -1
+	var hi_to := -1
+	for i in seat_order.size():
+		var pid := int(seat_order[i])
+		var a: Vector2 = _seat_positions.get(pid, Vector2(0.5, 0.5))
+		pts.append(Vector2(a.x * view_size.x, a.y * view_size.y))
+		if pid == prev:
+			hi_from = i
+		if pid == current:
+			hi_to = i
+	if pts.size() < 2:
+		_table_arrow.visible = false
+		return
+	_table_arrow.set_path(pts, hi_from, hi_to)
 	_table_arrow.visible = _table_panel.visible
 
 
@@ -2243,7 +2374,7 @@ func _update_peek_nodes() -> void:
 			if sb != null:
 				var zone := EKTableLayout.color_for(viewer_id)
 				sb.bg_color = Color(zone.r, zone.g, zone.b, \
-					0.55 if _peek_open else 0.32)
+					0.34 if _peek_open else 0.20)
 				sb.border_color = zone
 			var eye := anchor.get_child(0) as Label
 			if eye != null:
@@ -2425,9 +2556,9 @@ func _update_defuse_target() -> void:
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0:
 		vp = Vector2(720, 1280)
-	var w := minf(560.0, vp.x - 90.0)
-	_defuse_target.position = Vector2((vp.x - w) * 0.5, vp.y * 0.30)
-	_defuse_target.size = Vector2(w, 210.0)
+	var w := minf(520.0, vp.x - 110.0)
+	_defuse_target.position = Vector2((vp.x - w) * 0.5, vp.y * 0.148)
+	_defuse_target.size = Vector2(w, 96.0)
 	_defuse_bar.max_value = DEFUSE_TIMER_SEC
 	_defuse_bar.value = maxf(0.0, _defuse_time_left)
 	var secs := int(ceil(maxf(0.0, _defuse_time_left)))
@@ -2452,7 +2583,7 @@ func _show_explosion_summary() -> void:
 		% [fa_num(engine.state.alive_count()), fa_num(int(chance["deck"])),
 			fa_num(int(chance["kittens"])), fa_num(int(chance["percent"]))],
 		26, true))
-	var cont := _big_button("ادامه 👆", Color(0.75, 0.18, 0.18))
+	var cont := _big_button("ادامه 👆", C_RED)
 	cont.custom_minimum_size = Vector2(0, 84)
 	cont.pressed.connect(func() -> void: _finish_explosion_summary())
 	_explosion_box.add_child(cont)
@@ -2474,9 +2605,9 @@ func _show_turn_banner(pid: int) -> void:
 	if pid < 0 or pid == _last_turn_banner_pid or _turn_banner == null:
 		return
 	_last_turn_banner_pid = pid
-	var sb := _panel_style(EKTableLayout.color_for(pid).darkened(0.25))
-	sb.set_border_width_all(4)
-	sb.border_color = Color(1.0, 0.85, 0.25)
+	var sb := _panel_style(C_SURFACE_2)
+	sb.set_border_width_all(2)
+	sb.border_color = EKTableLayout.color_for(pid)
 	_turn_banner.add_theme_stylebox_override("panel", sb)
 	_turn_banner_label.text = "🎯 نوبت %s" % player_label(pid)
 	_turn_banner.visible = true
@@ -3027,10 +3158,9 @@ func _refresh_players(view: Dictionary) -> void:
 		var pid := int(pv["id"])
 		var is_current := bool(pv["is_current"]) \
 			and engine.state.phase == EKGameState.PHASE_PLAY
-		var color := Color(0.55, 0.40, 0.10) if is_current \
-			else Color(0.16, 0.15, 0.24)
+		var color := C_SURFACE_2 if is_current else C_SURFACE
 		if not bool(pv["is_alive"]):
-			color = Color(0.25, 0.10, 0.10)
+			color = Color(0.10, 0.10, 0.11, 0.96)
 		var avatar := "🙋" if is_human(pid) else "🤖"
 		if not bool(pv["is_alive"]):
 			avatar = "💀"
@@ -3048,10 +3178,12 @@ func _refresh_players(view: Dictionary) -> void:
 		if w["color"] != color:
 			w["color"] = color
 			var sb := _panel_style(color)
+			sb.set_border_width_all(2)
+			sb.border_color = Color(EKTableLayout.color_for(pid), 0.7)
 			if is_current:
-				sb.set_border_width_all(4)
-				sb.border_color = Color(1.0, 0.85, 0.25)
-				sb.shadow_color = Color(1.0, 0.85, 0.25, 0.5)
+				sb.set_border_width_all(3)
+				sb.border_color = C_GOLD
+				sb.shadow_color = Color(C_GOLD, 0.5)
 				sb.shadow_size = 10
 			(w["panel"] as PanelContainer).add_theme_stylebox_override(
 				"panel", sb)
@@ -3147,22 +3279,17 @@ func _refresh_piles(view: Dictionary) -> void:
 		var draw_view := EKCardView.new({}, true, PILE_SIZE)
 		var draw_col := VBoxContainer.new()
 		draw_col.add_theme_constant_override("separation", 4)
-		var gauge_box := VBoxContainer.new()
-		gauge_box.add_theme_constant_override("separation", 4)
-		gauge_box.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
-		# v1.7 kitten-chance gauge (public info, original-style).
-		var gauge_label := _label("", 18, true)
-		gauge_box.add_child(gauge_label)
-		var gauge := ProgressBar.new()
-		gauge.custom_minimum_size = Vector2(PILE_SIZE.x, 22)
-		gauge.show_percentage = false
-		gauge.max_value = 100
-		var track := StyleBoxFlat.new()
-		track.bg_color = Color(1, 1, 1, 0.14)
-		track.set_corner_radius_all(8)
-		gauge.add_theme_stylebox_override("background", track)
-		gauge_box.add_child(gauge)
-		draw_col.add_child(gauge_box)
+		# v1.15: slim ring gauge floating in the gap above the
+		# piles (centred on the pair via a negative-offset holder
+		# in the deck column); no bar, no sentence.
+		var gauge_holder := Control.new()
+		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
+		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var gauge := EKKittenGauge.new(Vector2(104, 104))
+		gauge.position = Vector2(PILE_SIZE.x - 43.0, -34)
+		gauge.z_index = 5
+		gauge_holder.add_child(gauge)
+		draw_col.add_child(gauge_holder)
 		# v1.4: the deck itself is the draw control (pull toward hand).
 		draw_view.disabled = false
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -3180,11 +3307,10 @@ func _refresh_piles(view: Dictionary) -> void:
 			"draw_caption": draw_caption,
 			"discard_view": discard_view,
 			"discard_caption": discard_caption,
-			"info": info_label, "gauge_label": gauge_label,
-			"gauge": gauge, "texts": {},
+			"info": info_label, "gauge": gauge, "texts": {},
 		}
 	var texts: Dictionary = _pile_widgets["texts"]
-	var draw_caption := "دستهٔ کشیدن: %s" % fa_num(int(view["draw_pile_size"]))
+	var draw_caption := "دسته · %s" % fa_num(int(view["draw_pile_size"]))
 	if texts.get("draw") != draw_caption:
 		texts["draw"] = draw_caption
 		(_pile_widgets["draw_caption"] as Label).text = draw_caption
@@ -3195,8 +3321,8 @@ func _refresh_piles(view: Dictionary) -> void:
 	else:
 		discard_view.set_card(discard[discard.size() - 1], false)
 		discard_view.modulate = Color.WHITE
-	var discard_caption := "دورریز: خالی" if discard.is_empty() \
-		else "دورریز: %s" % fa_num(discard.size())
+	var discard_caption := "دورریز" if discard.is_empty() \
+		else "دورریز · %s" % fa_num(discard.size())
 	if texts.get("discard") != discard_caption:
 		texts["discard"] = discard_caption
 		(_pile_widgets["discard_caption"] as Label).text = discard_caption
@@ -3206,20 +3332,11 @@ func _refresh_piles(view: Dictionary) -> void:
 	if texts.get("info") != info:
 		texts["info"] = info
 		(_pile_widgets["info"] as Label).text = info
-	var gauge_text := "🎲 شانس گربه ٪%s (%s از %s)" % [
-		fa_num(int(chance["percent"])), fa_num(int(chance["kittens"])),
-		fa_num(int(chance["deck"]))]
-	if texts.get("gauge") != gauge_text:
-		texts["gauge"] = gauge_text
-		(_pile_widgets["gauge_label"] as Label).text = gauge_text
-		var gauge: ProgressBar = _pile_widgets["gauge"]
-		gauge.value = int(chance["percent"])
-		var pct := float(chance["percent"]) / 100.0
-		var fill := StyleBoxFlat.new()
-		fill.bg_color = Color(0.25, 0.80, 0.35).lerp(
-			Color(0.95, 0.20, 0.12), clampf(pct * 2.2, 0.0, 1.0))
-		fill.set_corner_radius_all(8)
-		gauge.add_theme_stylebox_override("fill", fill)
+	var gauge_pct := int(chance["percent"])
+	if texts.get("gauge") != gauge_pct:
+		texts["gauge"] = gauge_pct
+		(_pile_widgets["gauge"] as EKKittenGauge).set_percent(
+			gauge_pct, "٪" + fa_num(gauge_pct))
 
 
 func _legal_card_ids(pid: int) -> Dictionary:
@@ -4484,15 +4601,14 @@ func _fan_release(pos: Vector2) -> void:
 	_browse_point_target = Vector2.INF
 	_clear_pair_ghost()
 	if state == "picked":
-		# v1.5: dropping on the discard pile plays the card (the
-		# centre play zone still works too). v1.7: the Defuse drop
-		# target is the big centre panel during the countdown.
-		var on_defuse_target := _defuse_phase == "timing" \
-			and _defuse_target != null and _defuse_target.visible \
-			and _defuse_target.get_global_rect().grow(30.0).has_point(pos)
-		if (_play_zone_rect().grow(30.0).has_point(pos)
-				or _discard_global_rect().grow(36.0).has_point(pos)
-				or on_defuse_target) \
+		# v1.15 (Hosein): Defuse is dragged onto the DISCARD pile
+		# like every other card — no separate centre target. Other
+		# cards may also use the centre play-zone rect.
+		var on_discard := _discard_global_rect().grow(36.0).has_point(pos)
+		var defuse_drop := _defuse_phase == "timing" \
+			and String(card.get("name", "")) == "defuse"
+		if ((on_discard or (not defuse_drop
+				and _play_zone_rect().grow(30.0).has_point(pos)))) \
 				and _card_playable_now(card):
 			_drag_up_play(card)
 			return
@@ -4570,6 +4686,13 @@ func _update_play_zone() -> void:
 	var show := not _drag.is_empty() \
 		and String(_drag.get("state", "")) == "picked" \
 		and _card_playable_now(_drag.get("card", {}))
+	# v1.15: during the defuse countdown the discard pile itself
+	# glows as the target, before any card is picked up.
+	if _defuse_phase == "timing" and _pile_widgets.has("discard_view"):
+		var dv0 = _pile_widgets["discard_view"]
+		if dv0 != null and is_instance_valid(dv0) and not show:
+			var pulse := 1.12 + 0.18 * sin(Time.get_ticks_msec() / 160.0)
+			(dv0 as Control).modulate = Color(pulse, pulse * 0.82, 0.72)
 	# v1.5 UX review: the big centre panel overlapped piles/log and
 	# read as clutter; the discard pile itself is the drop target and
 	# highlights instead. Play-zone rect still accepts drops.
@@ -4833,7 +4956,7 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	if is_human(pid):
 		text = "گربهٔ انفجاری کشیدی!"
 		if has_defuse:
-			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی وسط صفحه!" \
+			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی روی دورریز!" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 		else:
 			text += "\n💀 خنثی نداشتی و منفجر شدی!"
@@ -4956,7 +5079,7 @@ func _build_cover() -> void:
 	_cover_box.add_child(_label("دست‌ها مخفی شدند", 34, true))
 	_cover_box.add_child(_label(
 		"بازی از صفحه خارج شد؛ برای ادامه لمس کن.", 22))
-	var resume := _big_button("ادامه بده 👆", Color(0.16, 0.55, 0.30))
+	var resume := _big_button("ادامه بده 👆", C_TEAL)
 	resume.pressed.connect(func() -> void:
 		_click()
 		_cover_mode = ""
@@ -5041,7 +5164,7 @@ func _build_future(view: Dictionary) -> void:
 		row.add_child(cv)
 	_future_box.add_child(row)
 	var acting := engine.acting_player_id()
-	var close := _big_button("فهمیدم — ببند 👆", Color(0.16, 0.55, 0.30))
+	var close := _big_button("فهمیدم — ببند 👆", C_TEAL)
 	close.pressed.connect(func() -> void:
 		apply_ui_action({"type": "close_future", "player_id": acting}))
 	_future_box.add_child(close)
@@ -5083,7 +5206,7 @@ func _build_defuse(view: Dictionary) -> void:
 	presets.add_theme_constant_override("separation", 10)
 	for preset in [["روی دسته", 0], ["وسط", pile_size / 2],
 			["ته دسته", pile_size]]:
-		var b := _big_button(String(preset[0]), Color(0.25, 0.25, 0.38))
+		var b := _big_button(String(preset[0]), C_SURFACE_2)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var value := int(preset[1])
 		b.pressed.connect(func() -> void:
@@ -5105,12 +5228,12 @@ func _build_result() -> void:
 	_result_box.add_child(_label("🏆", 84))
 	_result_box.add_child(_label("%s برنده شد!" % player_label(winner), 40, true))
 	_result_box.add_child(_label("آخرین بازماندهٔ گربه‌های انفجاری 🐱", 22))
-	var again := _big_button("🔁 دوباره بازی کن", Color(0.16, 0.55, 0.30))
+	var again := _big_button("🔁 دوباره بازی کن", C_TEAL)
 	again.pressed.connect(func() -> void:
 		_click()
 		start_game(configs, 0, PENDING_WINDOW_MS, game_mode, seat_order))
 	_result_box.add_child(again)
-	var menu := _big_button("🏠 برگشت به منو", Color(0.25, 0.25, 0.38))
+	var menu := _big_button("🏠 برگشت به منو", C_SURFACE_2)
 	menu.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
@@ -5899,9 +6022,11 @@ func run_smoke() -> bool:
 		failures.append("v1.11 fan card size changed: %s" % _fan_card_size())
 	var gauge_r: Rect2 = (_pile_widgets["gauge"] as Control) \
 		.get_global_rect()
-	if gauge_r.end.y > deck_r.position.y + 4.0 \
-			or absf(gauge_r.get_center().x - deck_r.get_center().x) > 8.0:
-		failures.append("v1.11 gauge not above deck: %s vs %s"
+	# v1.15: ring gauge floats in the gap between the piles.
+	if gauge_r.get_center().y > deck_r.position.y + 30.0 \
+			or gauge_r.get_center().x < deck_r.get_center().x \
+			or gauge_r.get_center().x > disc_r.get_center().x:
+		failures.append("v1.15 ring gauge not in pile gap: %s vs %s"
 			% [gauge_r, deck_r])
 	if absf(deck_r.get_center().y - disc_r.get_center().y) > 6.0:
 		failures.append("v1.11 piles not level")
@@ -6322,6 +6447,73 @@ func run_smoke() -> bool:
 		failures.append("v1.14 browse did not focus a card")
 	touch.call(1, _card_centre_global(first114) + Vector2(30, 0), false)
 	touch.call(0, anchor_pos, false)
+	# --- v1.15: minimal path connects ALL seats, centre piles +
+	# ring gauge in seating, defuse drops on discard only.
+	_show_seating([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+		{"kind": "ai", "difficulty": "medium", "name": "ج"},
+		{"kind": "ai", "difficulty": "hard", "name": "د"},
+	])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _seating_arrow == null or _seating_arrow.path_points.size() != 4:
+		failures.append("v1.15 seating path does not connect all seats")
+	if _seating_piles == null or not _seating_piles.visible \
+			or _seating_piles.get_node_or_null("deck") == null \
+			or _seating_piles.get_node_or_null("discard") == null \
+			or _seating_piles.get_node_or_null("gauge") == null:
+		failures.append("v1.15 seating centre piles/gauge missing")
+	_seating_panel.visible = false
+	# Table path + piles.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	_return_to_table()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _table_arrow == null or _table_arrow.path_points.size() \
+			!= configs.size():
+		failures.append("v1.15 table path does not connect all players")
+	if _table_piles == null or not _table_piles.is_visible_in_tree():
+		failures.append("v1.15 table centre piles missing")
+	# Defuse: release over centre play-zone must NOT defuse;
+	# release on discard must.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	engine.state.draw_pile.push_front(
+		EKCard.new(1950, EKCard.EXPLODING_KITTEN, 0))
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	await get_tree().process_frame
+	_kitten_token += 1
+	_kitten_reveal = {}
+	_kitten_overlay.visible = false
+	_defuse_phase = ""
+	_start_defuse_timer(0)
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var defuse_card := {}
+	for c in _ordered_hand(0, engine.view_for(0)["players"][0].get("hand", [])):
+		if String(c["name"]) == "defuse":
+			defuse_card = c
+	if defuse_card.is_empty():
+		failures.append("v1.15 no defuse card for drop test")
+	else:
+		var off_discard := Vector2(150, _play_zone_rect().get_center().y)
+		_drag = {"state": "picked", "card": defuse_card,
+			"card_id": int(defuse_card["id"]), "moved": true,
+			"insert_idx": 0, "last": off_discard}
+		_fan_release(off_discard)
+		if _defuse_phase != "timing":
+			failures.append("v1.15 defuse accepted off-discard drop")
+		_drag = {"state": "picked", "card": defuse_card,
+			"card_id": int(defuse_card["id"]), "moved": true,
+			"insert_idx": 0, "last": _discard_global_rect().get_center()}
+		_fan_release(_discard_global_rect().get_center())
+		if _defuse_phase != "position":
+			failures.append("v1.15 defuse drop on discard failed")
+	fast_mode = true
 	# Second finger taps a real button (sound toggle in settings).
 	_open_settings()
 	await get_tree().process_frame
