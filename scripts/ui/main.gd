@@ -160,6 +160,7 @@ var _defuse_player := -1
 var _defuse_time_left := 0.0
 var _defuse_bar: ProgressBar
 var _defuse_count_label: Label
+var _defuse_hint_label: Label
 var _defuse_target: PanelContainer # centre drop target for the Defuse
 var _explosion_overlay: Control
 var _explosion_box: VBoxContainer
@@ -458,7 +459,18 @@ func _setup_screenshot_state(state_name: String) -> void:
 			_defuse_phase = ""
 			_start_defuse_timer(0)
 			_defuse_time_left = 4.2
-		"gaugehot", "gaugelow":
+		"nodefuse":
+			# v1.21: kitten with NO defuse — timer still running.
+			fast_mode = false
+			engine.state.player_by_id(0).hand = [
+				EKCard.new(960, EKCard.SKIP, 0),
+				EKCard.new(961, EKCard.ATTACK, 0)]
+			_hand_order[0] = [960, 961]
+			engine.state.draw_pile.push_front(
+				EKCard.new(962, EKCard.EXPLODING_KITTEN, 0))
+			apply_ui_action({"type": "draw_card", "player_id": 0})
+			await get_tree().create_timer(1.5).timeout
+		"gaugehot", "gaugelow", "gaugemid":
 			# v1.20 five players, top avatars + unified dynamite gauge.
 			start_game([
 				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
@@ -475,6 +487,13 @@ func _setup_screenshot_state(state_name: String) -> void:
 					hot.append(EKCard.new(970 + i,
 						EKCard.EXPLODING_KITTEN if i < 3 else EKCard.SKIP, 0))
 				engine.state.draw_pile = hot
+			elif state_name == "gaugemid":
+				# ~27% like Hosein's screenshot: heat must show.
+				var mid: Array = []
+				for i in 15:
+					mid.append(EKCard.new(980 + i,
+						EKCard.EXPLODING_KITTEN if i < 4 else EKCard.SKIP, 0))
+				engine.state.draw_pile = mid
 			_sig_piles = ""
 			_sig_players = ""
 			_enter_private_view(1)
@@ -824,6 +843,7 @@ func _label(text: String, size := 24, bold := false,
 
 func _big_button(text: String, color := C_RED) -> Button:
 	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE # v1.21: no focus rectangle
 	b.text = text
 	b.custom_minimum_size = Vector2(0, 72)
 	b.add_theme_font_size_override("font_size", 28)
@@ -1005,7 +1025,8 @@ func _build_v17_nodes() -> void:
 	_defuse_count_label = _label("", 30, true)
 	_defuse_count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(_defuse_count_label)
-	var dlabel := _label("🧯 «خنثی» را روی دورریز بکش!", 24, true)
+	_defuse_hint_label = _label("🧯 «خنثی» را روی دورریز بکش!", 24, true)
+	var dlabel := _defuse_hint_label
 	dlabel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(dlabel)
 	_defuse_bar = ProgressBar.new()
@@ -2016,17 +2037,11 @@ func _refresh_table() -> void:
 		sb.set_border_width_all(0)
 		if w.has("avatar") and is_instance_valid(w["avatar"]):
 			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid), C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive, pid != current and player.is_alive)
-		if pid == _steal_pid and player.is_alive:
-			sb.set_border_width_all(8)
-			sb.border_color = Color(1.0, 0.35, 0.25)
-			sb.shadow_size = 0
-		elif pid == current and player.is_alive \
-				and st.phase == EKGameState.PHASE_PLAY:
-			# Avatar gold ring + chevrons mark the turn; no box.
-			pass
-		elif pid == nxt and player.is_alive:
-			sb.set_border_width_all(4)
-			sb.border_color = Color(0.55, 0.85, 1.0)
+		# v1.21 (Hosein): NO seat rectangle in any state/colour —
+		# blue next-player and red steal-victim frames removed.
+		# Turn = avatar gold halo; steal = draining bar only.
+		sb.set_border_width_all(0)
+		sb.shadow_size = 0
 		(w["panel"] as PanelContainer).add_theme_stylebox_override("panel", sb)
 		# Nope buttons always look identical/active — no possession leak.
 		var nope: Button = w["nope"]
@@ -2687,6 +2702,15 @@ func _bot_defuse_sequence(pid: int) -> void:
 		reaction = randf_range(0.6, 2.5)
 	_defuse_time_left = DEFUSE_TIMER_SEC
 	_refresh()
+	if not engine.state.player_by_id(pid).has_card(EKCard.DEFUSE):
+		# v1.21: no Defuse — full dynamite countdown, then explode.
+		await _delay(DEFUSE_TIMER_SEC)
+		if gen != _generation or token != _defuse_token or engine == null \
+				or engine.state.stage != EKGameState.STAGE_DEFUSE \
+				or _defuse_player != pid:
+			return
+		_defuse_expired(pid)
+		return
 	await _delay(minf(reaction, DEFUSE_TIMER_SEC))
 	if gen != _generation or token != _defuse_token or engine == null \
 			or engine.state.stage != EKGameState.STAGE_DEFUSE \
@@ -2746,6 +2770,10 @@ func _update_defuse_target() -> void:
 	_defuse_bar.value = maxf(0.0, _defuse_time_left)
 	var secs := int(ceil(maxf(0.0, _defuse_time_left)))
 	_defuse_count_label.text = "💣 %s" % fa_num(secs)
+	if _defuse_hint_label != null:
+		_defuse_hint_label.text = "🧯 «خنثی» را روی دورریز بکش!" \
+			if bool(engine.state.stage_data.get("has_defuse", true)) \
+			else "💣 خنثی نداری! دینامیت داره منفجر می‌شه…"
 	_defuse_count_label.add_theme_color_override("font_color",
 		Color(1.0, 0.30, 0.20) if _defuse_time_left <= 2.0 else Color.WHITE)
 
@@ -2871,7 +2899,9 @@ func _process(delta: float) -> void:
 			_defuse_expired(_defuse_player)
 			return # state changed under us; other timers next frame
 		elif _defuse_phase == "timing" and _play_button != null:
-			_play_button.text = "🧯 خنثی را بازی کن! (%s)" \
+			var has_d := bool(engine.state.stage_data.get("has_defuse", true))
+			_play_button.text = ("🧯 خنثی را بازی کن! (%s)" if has_d \
+				else "💣 دینامیت داره می‌ترکه! (%s)") \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 	# v1.7 explosion summary auto-dismiss.
 	if _explosion_overlay != null and _explosion_overlay.visible:
@@ -4137,8 +4167,12 @@ func _refresh_actions(view: Dictionary) -> void:
 	if not my_turn:
 		return
 	if stage == EKGameState.STAGE_DEFUSE:
-		_play_button.text = "🧯 خنثی را بازی کن! (%s)" \
-			% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
+		if bool(engine.state.stage_data.get("has_defuse", true)):
+			_play_button.text = "🧯 خنثی را بازی کن! (%s)" \
+				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
+		else:
+			_play_button.text = "💣 دینامیت داره می‌ترکه! (%s)" \
+				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 		var sel := _card_in_hand(int(selected_ids[0])) \
 			if selected_ids.size() == 1 else {}
 		_play_button.disabled = _defuse_phase != "timing" \
@@ -5270,7 +5304,8 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	row.add_child(cv)
 	_kitten_box.add_child(row)
 	var has_defuse := engine.state.stage == EKGameState.STAGE_DEFUSE \
-		and engine.acting_player_id() == pid
+		and engine.acting_player_id() == pid \
+		and bool(engine.state.stage_data.get("has_defuse", true))
 	# v1.14 (Hosein): second person for the drawer, no «فهمیدم»
 	# button, and the defuse timer starts IMMEDIATELY.
 	var text := ""
@@ -5280,21 +5315,22 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی روی دورریز!" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 		else:
-			text += "\n💀 خنثی نداشتی و منفجر شدی!"
+			text += "\n💣 خنثی نداری! دینامیت %s ثانیه دیگه منفجر می‌شه…" \
+				% fa_num(int(DEFUSE_TIMER_SEC))
 	else:
 		text = "%s گربهٔ انفجاری کشید!" % player_label(pid)
 		text += "\n🧯 خنثی می‌کند…" if has_defuse \
-			else "\n💀 خنثی نداشت و منفجر شد!"
+			else "\n💣 خنثی ندارد! دینامیت %s ثانیه دیگه منفجر می‌شه…" \
+				% fa_num(int(DEFUSE_TIMER_SEC))
 	_kitten_box.add_child(_label(text, 24, true))
 	_ensure_overlay_panel(_kitten_overlay)
 	_kitten_overlay.visible = true
 	_fx_at("kitten")
 	_kitten_deadline_msec = Time.get_ticks_msec() + 2400
-	if has_defuse:
-		_begin_defuse_flow(pid) # timer running NOW, reveal on top
+	_begin_defuse_flow(pid) # v1.21: timer ALWAYS runs, defuse or not
 	# Reveal dismisses itself; no tap needed.
 	var gen := _generation
-	await _delay(1.1 if has_defuse else 1.6)
+	await _delay(1.1)
 	if token != _kitten_token or gen != _generation or engine == null:
 		return
 	if _kitten_reveal.is_empty():
@@ -6954,6 +6990,59 @@ func run_smoke() -> bool:
 	elif game_gauge.get_global_rect().intersects(
 			(_pile_widgets["draw_view"] as Control).get_global_rect()):
 		failures.append("v1.20 gauge overlaps draw deck")
+	# --- v1.21 no seat rectangles, no-defuse timer, visible heat.
+	gauge_probe = EKKittenGauge.new(Vector2(176, 214))
+	add_child(gauge_probe)
+	gauge_probe.set_percent(27, "٪۲۷")
+	if gauge_probe.heat_level() < 0.55 or gauge_probe.spark_count() < 12:
+		failures.append("v1.21 dynamite heat not visible at 27%: heat=%f sparks=%d"
+			% [gauge_probe.heat_level(), gauge_probe.spark_count()])
+	gauge_probe.set_percent(80, "٪۸۰")
+	if gauge_probe.heat_level() < 0.99:
+		failures.append("v1.21 dynamite not red-hot at 80%")
+	gauge_probe.queue_free()
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+	], 20261230, 400)
+	await get_tree().process_frame
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 0
+	_cover_mode = ""
+	_enter_private_view(0)
+	engine.state.player_by_id(0).hand = [EKCard.new(985, EKCard.SKIP, 0)]
+	_hand_order[0] = [985]
+	engine.state.draw_pile.push_front(
+		EKCard.new(986, EKCard.EXPLODING_KITTEN, 0))
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	if engine.state.stage != EKGameState.STAGE_DEFUSE \
+			or not engine.state.player_by_id(0).is_alive \
+			or _defuse_phase != "timing" or not _defuse_target.visible:
+		failures.append("v1.21 no-defuse kitten did not start full timer")
+	if bool(engine.state.stage_data.get("has_defuse", true)):
+		failures.append("v1.21 has_defuse flag wrong")
+	_kitten_token += 1
+	_kitten_reveal = {}
+	_kitten_overlay.visible = false
+	_defuse_time_left = 0.01
+	await get_tree().create_timer(0.25).timeout
+	if engine.state.player_by_id(0).is_alive:
+		failures.append("v1.21 no-defuse timer expiry did not explode")
+	_finish_explosion_summary()
+	# Table seat panels: no border in any state (next/steal/current).
+	_steal_pid = 1
+	_rebuild_table()
+	_table_panel.visible = true
+	_refresh_table()
+	for pid in _profile_widgets.keys():
+		var psb := (_profile_widgets[pid]["panel"] as PanelContainer) \
+			.get_theme_stylebox("panel") as StyleBoxFlat
+		if psb.border_width_left > 0 or psb.border_width_top > 0 \
+				or psb.border_width_right > 0 or psb.border_width_bottom > 0:
+			failures.append("v1.21 seat rectangle border still present pid=%d" % pid)
+	_steal_pid = -1
+	_table_panel.visible = false
 	# --- v1.16 official style + overlay watchdog.
 	if get_node_or_null("party_background") == null:
 		failures.append("v1.16 party wood background missing")

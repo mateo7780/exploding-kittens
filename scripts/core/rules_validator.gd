@@ -195,9 +195,15 @@ static func legal_moves(state: EKGameState, player_id: int, now_ms: int) -> Arra
 			EKGameState.STAGE_VIEWING_FUTURE:
 				moves.append({"type": "close_future", "player_id": player_id})
 			EKGameState.STAGE_DEFUSE:
-				for i in state.draw_pile.size() + 1:
-					moves.append({"type": "defuse", "player_id": player_id,
-						"insert_index": i})
+				if player.has_card(EKCard.DEFUSE):
+					for i in state.draw_pile.size() + 1:
+						moves.append({"type": "defuse",
+							"player_id": player_id, "insert_index": i})
+				# v1.21: timer expiry is the only move without a
+				# Defuse; UI/AI drivers wait the full countdown
+				# before applying it (suspense), never instantly.
+				moves.append({"type": "defuse_timeout",
+					"player_id": player_id})
 		return moves
 
 	if player_id != state.current_player_id():

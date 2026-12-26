@@ -438,13 +438,15 @@ func _draw_card(player_id: int) -> void:
 		return
 	# Exploding kitten: publicly shown.
 	_emit({"type": "kitten_drawn", "player_id": player_id, "card": card.to_dict()})
-	if not player.has_card(EKCard.DEFUSE):
-		_eliminate(player)
-	elif state.draw_pile.is_empty():
+	if player.has_card(EKCard.DEFUSE) and state.draw_pile.is_empty():
 		# Source edge case: auto-reinsert on top, no prompt, turn ends.
 		_do_defuse(player, 0)
 	else:
-		_set_stage(EKGameState.STAGE_DEFUSE, player_id, {})
+		# v1.21 (Hosein): the dynamite timer ALWAYS runs the full
+		# countdown, even with no Defuse in hand — explosion only
+		# when it expires (defuse_timeout), for suspense.
+		_set_stage(EKGameState.STAGE_DEFUSE, player_id,
+			{"has_defuse": player.has_card(EKCard.DEFUSE)})
 
 
 func _defuse(player_id: int, insert_index: int) -> void:

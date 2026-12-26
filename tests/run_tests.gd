@@ -446,6 +446,12 @@ func _test_elimination_and_win() -> void:
 	var e := rig(2, {0: [["skip"], ["attack"]], 1: [["favor"]]},
 		[["exploding_kitten"], ["shuffle"]])
 	e.draw_card(0)
+	# v1.21: no defuse -> dynamite timer stage first, explode on expiry.
+	check_eq(e.state.stage, EKGameState.STAGE_DEFUSE,
+		"kitten without defuse -> timer stage")
+	check(e.state.player_by_id(0).is_alive,
+		"no-defuse player alive during countdown")
+	check(e.defuse_timeout(0)["ok"], "no-defuse timeout ok")
 	check(not e.state.player_by_id(0).is_alive, "kitten without defuse eliminates")
 	check_eq(e.state.player_by_id(0).hand_size(), 0, "dead hand discarded")
 	check_eq(count_in(e.state.discard_pile, "exploding_kitten"), 1,
@@ -459,6 +465,7 @@ func _test_elimination_and_win() -> void:
 	var e2 := rig(3, {0: [["skip"]], 1: [["attack"]], 2: [["favor"]]},
 		[["exploding_kitten"], ["shuffle"], ["skip"]])
 	e2.draw_card(0)
+	e2.defuse_timeout(0) # v1.21 countdown expiry
 	check_eq(e2.state.phase, EKGameState.PHASE_PLAY, "3p game continues")
 	check_eq(e2.state.current_player_id(), 1, "turn passes after elimination")
 	# Eliminated while owing turns: owed turns vanish, next player normal.
@@ -466,6 +473,7 @@ func _test_elimination_and_win() -> void:
 		[["exploding_kitten"], ["shuffle"], ["skip"], ["favor"]])
 	play_and_resolve(e3, 0, "attack") # p1 owes 2, no defuse
 	e3.draw_card(1)
+	e3.defuse_timeout(1) # v1.21 countdown expiry
 	check(not e3.state.player_by_id(1).is_alive, "attacked player eliminated")
 	check_eq(e3.state.current_player_id(), 2, "turn passes to p2")
 	check_eq(e3.owed_turns(), 1, "owed turns reset after elimination")

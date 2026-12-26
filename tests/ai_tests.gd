@@ -265,6 +265,8 @@ func _run_game(difficulties: Array, seed_value: int) -> Dictionary:
 			illegal += 1
 			break
 		var move := EKAI.choose_action(e, actor, difficulties[actor])
+		if move.is_empty() and e.state.stage == EKGameState.STAGE_DEFUSE:
+			move = {"type": "defuse_timeout", "player_id": actor}
 		if move.is_empty() or not is_legal(e, actor, move) \
 				or not bool(e.apply_action(move)["ok"]):
 			illegal += 1

@@ -52,12 +52,15 @@ func set_percent(p: int, fa_text: String) -> void:
 		_label.text = fa_text
 	queue_redraw()
 
-## 0 = cold, 1 = red-hot (full heat by ~70%).
+## 0 = cold, 1 = red-hot. v1.21: full heat by 50% and a floor so
+## even ~27% (Hosein's screenshot) visibly glows/sparks.
 func heat_level() -> float:
-	return clampf(float(percent) / 70.0, 0.0, 1.0)
+	if percent <= 0:
+		return 0.0
+	return clampf(0.18 + float(percent) / 55.0, 0.0, 1.0)
 
 func spark_count() -> int:
-	return int(round(heat_level() * 14.0))
+	return int(round(heat_level() * 24.0))
 
 func danger_color() -> Color:
 	var t := clampf(float(percent) / 55.0, 0.0, 1.0)
@@ -65,7 +68,7 @@ func danger_color() -> Color:
 
 func _process(delta: float) -> void:
 	# Animate sparks/glow only when hot enough to matter (POCO-cheap).
-	if percent >= 20 and is_visible_in_tree():
+	if percent >= 5 and is_visible_in_tree():
 		_t += delta
 		queue_redraw()
 
@@ -86,17 +89,18 @@ func _draw() -> void:
 			draw_circle(p, 3.2, Color(0.85, 0.70, 0.42, 0.75))
 	# Heat glow behind the whole unified object.
 	if heat > 0.05:
-		for i in 3:
-			var gr := r * (1.55 - float(i) * 0.28)
+		for i in 4:
+			var pulse := 1.0 + 0.06 * sin(_t * 6.0 + float(i))
+			var gr := r * (1.85 - float(i) * 0.30) * pulse
 			draw_circle(Vector2(cx, size.y * 0.52), gr,
-				Color(1.0, 0.38, 0.10, 0.10 * heat * (1.0 - float(i) * 0.25)))
+				Color(1.0, 0.36, 0.08, 0.22 * heat * (1.0 - float(i) * 0.20)))
 	# Dynamite bundle: three sticks forming the base; the dial sits
 	# on them so gauge + dynamite read as one natural object.
 	var stick_top := dial_c.y + r * 0.42
 	var stick_bottom := size.y - 10.0
 	var stick_w := size.x * 0.20
-	var cold := Color(0.45, 0.16, 0.12)
-	var hot := Color(0.92, 0.30, 0.10)
+	var cold := Color(0.50, 0.18, 0.13)
+	var hot := Color(1.0, 0.34, 0.08)
 	var stick_col := cold.lerp(hot, heat)
 	for i in 3:
 		var x := cx + float(i - 1) * (stick_w + 5.0) - stick_w * 0.5
@@ -109,10 +113,13 @@ func _draw() -> void:
 			stick_w * 0.5, stick_col.lightened(0.12))
 		draw_rect(Rect2(x + 3.0, rect.position.y + 6.0, 5.0,
 			rect.size.y - 12.0), Color(1, 1, 1, 0.16))
-		if heat > 0.25:
-			draw_rect(Rect2(x + stick_w * 0.32, rect.position.y + 10.0,
-				stick_w * 0.36, rect.size.y - 20.0),
-				Color(1.0, 0.55, 0.15, 0.35 * heat))
+		if heat > 0.10:
+			draw_rect(Rect2(x + stick_w * 0.22, rect.position.y + 8.0,
+				stick_w * 0.56, rect.size.y - 16.0),
+				Color(1.0, 0.58, 0.14, 0.62 * heat))
+			draw_rect(Rect2(x + stick_w * 0.38, rect.position.y + 12.0,
+				stick_w * 0.24, rect.size.y - 24.0),
+				Color(1.0, 0.85, 0.35, 0.55 * heat))
 	# Brass bands tying the bundle together.
 	for fy in [0.30, 0.78]:
 		var by := lerpf(stick_top, stick_bottom, fy)
@@ -161,10 +168,11 @@ func _draw() -> void:
 		var ang := _t * (2.2 + float(i % 5) * 0.7) + float(i) * 2.399
 		var rad := 6.0 + fmod(_t * 26.0 + float(i) * 7.0, 20.0)
 		var sp := fuse_tip + Vector2(cos(ang), sin(ang)) * rad
-		draw_line(fuse_tip, sp, Color(1.0, 0.72, 0.25, 0.85), 2.2, true)
-		draw_circle(sp, 2.6, Color(1.0, 0.85, 0.45))
+		draw_line(fuse_tip, sp, Color(1.0, 0.72, 0.25, 0.95), 3.0, true)
+		draw_circle(sp, 3.4, Color(1.0, 0.88, 0.50))
 	if sparks > 0:
-		draw_circle(fuse_tip, 5.0 + heat * 4.0, Color(1.0, 0.62, 0.18, 0.9))
+		draw_circle(fuse_tip, 8.0 + heat * 7.0, Color(1.0, 0.55, 0.12, 0.45))
+		draw_circle(fuse_tip, 5.0 + heat * 4.5, Color(1.0, 0.65, 0.18, 0.95))
 		draw_circle(fuse_tip, 2.6, Color(1.0, 0.92, 0.70))
 	# Percent plate across the bundle.
 	var plate := Rect2(cx - 42, size.y - 54, 84, 40)

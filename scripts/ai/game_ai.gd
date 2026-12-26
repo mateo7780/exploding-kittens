@@ -61,6 +61,8 @@ static func choose_action(engine, player_id: int, difficulty, rng_seed: int = 0)
 		return _choose_give(ctx)
 	if first_type == "defuse":
 		return _choose_defuse(ctx)
+	if first_type == "defuse_timeout":
+		return {} # v1.21: no Defuse — timer runs out, then explode
 	# Main turn: play_card / play_cat_pair / draw_card.
 	if ctx["diff"] == DIFF_EASY:
 		return _easy_main(ctx)

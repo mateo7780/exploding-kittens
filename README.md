@@ -376,3 +376,15 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
 - Five new original avatars (pirate, astronaut, crown, ninja, wizard)
   added to original five; ten selectable per player pre-game.
 - Dark wood classic, original card images/shape unchanged.
+
+## v1.21 no seat rectangles, always-on dynamite timer, visible heat
+- Seat profile rectangles removed in every state/colour (blue
+  next-player, red steal-victim); buttons focus_mode none. Turn =
+  avatar gold halo, steal = draining bar only.
+- Kitten drawn: dynamite timer always runs full 6s countdown even
+  with no Defuse (human + bots), then explodes on expiry; Defuse
+  played in time defuses as before. Core stage_data.has_defuse.
+- Dynamite heat visibly scales: heat floor + full by ~50%, stronger
+  glow/core/sparks; ~27% clearly orange/sparking, higher red-hot.
+- Tests: core 444, AI 881, table 60, UI smoke PASS. Screenshots
+  screenshots/v121/ normal + tall 720x1600 reviewed.
