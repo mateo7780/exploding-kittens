@@ -131,6 +131,13 @@ var _steal_pid := -1 # Favor victim on the 5s give timer
 var _steal_time_left := 0.0
 var _steal_opened := false # victim pressed own circle: private hand
 var _stage_bar: ProgressBar # top draining bar (claim / steal)
+# --- v1.10: per-player thumb zone + no blocking pass window. The
+# dragged-out card stays visible after the thumb lifts while the
+# rest of the hand hides; turn changes show a brief banner only.
+var _turn_banner: PanelContainer
+var _turn_banner_label: Label
+var _turn_banner_time := 0.0
+var _last_turn_banner_pid := -1
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
@@ -443,6 +450,41 @@ func _setup_screenshot_state(state_name: String) -> void:
 					"player_id": acting, "target_id": 1})
 				_steal_time_left = 3.4
 				_refresh_table()
+		"turnbanner", "heldcard":
+			# v1.10: no pass window — banner + thumb zone; held card
+			# stays out after the thumb lifts, rest of hand hidden.
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261226, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			viewer_id = -1
+			_last_turn_banner_pid = -1
+			_drive()
+			if state_name == "heldcard":
+				engine.state.player_by_id(0).hand = [
+					EKCard.new(1101, EKCard.ATTACK, 0),
+					EKCard.new(1102, EKCard.DEFUSE, 0),
+					EKCard.new(1103, EKCard.SKIP, 0),
+					EKCard.new(1104, EKCard.NOPE, 0)]
+				_hand_order[0] = [1101, 1102, 1103, 1104]
+				_sig_hand = ""
+				_refresh()
+				await get_tree().create_timer(0.4).timeout
+				for cid in _fan_targets.keys():
+					var cvh = _hand_views.get(cid)
+					if cvh != null and is_instance_valid(cvh):
+						cvh.position = _fan_targets[cid]["pos"]
+				_peek_anchor_down()
+				_refresh()
+				var hp := _card_centre_global(1101)
+				_fan_press(hp, _card_in_hand(1101), 1)
+				_fan_motion(hp + Vector2(0, -60), Vector2(0, -300))
+				_fan_motion(Vector2(360, 760), Vector2(0, -300))
+				_peek_anchor_up()
+				_refresh()
 		"explosion":
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
@@ -736,9 +778,15 @@ func _build_v17_nodes() -> void:
 	_peek_frame_label = _label("", 24, true)
 	_peek_frame_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_peek_frame_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	_peek_frame.add_child(_peek_frame_label)
+	_peek_frame_label.z_index = 301
+	_peek_frame_label.z_as_relative = false
+	_peek_frame_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_peek_frame_label.offset_top = -176
+	_peek_frame_label.offset_bottom = -136
 	_peek_frame.visible = false
+	_peek_frame_label.visible = false
 	add_child(_peek_frame)
+	add_child(_peek_frame_label) # sibling: PanelContainer would stretch it
 	_peek_prompt = PanelContainer.new()
 	_peek_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_peek_prompt.z_index = 320
@@ -822,6 +870,21 @@ func _build_v17_nodes() -> void:
 	_stage_bar.visible = false
 	_style_bar(_stage_bar)
 	add_child(_stage_bar)
+	# v1.10 turn banner: brief, non-blocking, never a window to tap.
+	_turn_banner = PanelContainer.new()
+	_turn_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_turn_banner.z_index = 360
+	_turn_banner.z_as_relative = false
+	_turn_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_turn_banner.offset_left = -210
+	_turn_banner.offset_right = 210
+	_turn_banner.offset_top = 178
+	_turn_banner.offset_bottom = 240
+	_turn_banner_label = _label("", 32, true)
+	_turn_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_turn_banner.add_child(_turn_banner_label)
+	_turn_banner.visible = false
+	add_child(_turn_banner)
 
 
 ## Draining timer bar: bright fill on a dark track (v1.9: the bar
@@ -983,10 +1046,10 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🚫 نه!: خارج از نوبت، در پنجرهٔ واکنش، اثر کارت دیگران را خنثی می‌کنی؛ «نه» روی «نه» اثر را برمی‌گرداند.
 🧯 خنثی: فقط هنگام کشیدن گربهٔ انفجاری؛ گربه را مخفیانه هر جای دسته برمی‌گردانی.
 
-در حالت چندنفره روی یک گوشی، بین نوبت‌ها صفحهٔ پوشاننده می‌آید تا دست هرکس مخفی بماند؛ گوشی را به بازیکن بعدی بده و او دکمه را می‌زند.
+در حالت چندنفره روی یک گوشی هیچ پنجرهٔ «من بازیکن فلان هستم»ی نیست؛ فقط بنر کوتاه «نوبت …» می‌آید و دست هرکس تا وقتی شست خودش روی نوار کناری نباشد مخفی می‌ماند.
 🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
 🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش وسط صفحه تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
-👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار کناری صفحه را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. رها کنی دست فوراً مخفی می‌شود و قاب رنگی دور صفحه نشان می‌دهد دست چه کسی باز است.
+👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار کناری رنگی خودت را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
 💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! در حالت دست‌به‌دست تایمر از لحظهٔ «آماده‌ام» شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
 🎲 کنار دسته «شانس گربه» همیشه معلوم است و بعد از هر انفجار خلاصهٔ آنچه مانده ۵ ثانیه نشان داده می‌شود.
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
@@ -1931,6 +1994,10 @@ func start_game(p_configs: Array, seed_value := 0,
 	_defuse_player = -1
 	_pending_explosion = {}
 	_explosion_time_left = 0.0
+	_turn_banner_time = 0.0
+	_last_turn_banner_pid = -1
+	if _turn_banner != null:
+		_turn_banner.visible = false
 	if _explosion_overlay != null:
 		_explosion_overlay.visible = false
 	_clear_pair_ghost()
@@ -2050,12 +2117,32 @@ func _cancel_card_gestures() -> void:
 	_touch_gestures.clear()
 
 
+## v1.10: card dragged out of the hand. While the thumb is lifted
+## this one card stays visible (it is already public by the act of
+## dragging it out); every other card hides until the thumb returns.
+func _held_drag_card_id() -> int:
+	if _peek_open or _drag.is_empty() \
+			or String(_drag.get("state", "")) != "picked":
+		return -1
+	return int(_drag.get("card_id", -1))
+
+
 func _peek_anchor_up() -> void:
 	if not _peek_open:
 		return
 	_peek_open = false
-	# Release cancels any in-progress drag; defuse timer keeps running.
-	_cancel_card_gestures()
+	if String(_drag.get("state", "")) == "picked":
+		# Keep the dragged card out; cancel everything else. The
+		# defuse/claim/steal timers keep running either way.
+		_browse_id = -1
+		if not _deck_pull.is_empty():
+			_deck_pull = {}
+			_clear_pull_card()
+		for idx in _touch_gestures.keys():
+			_cancel_touch_gesture(int(idx))
+		_touch_gestures.clear()
+	else:
+		_cancel_card_gestures()
 	_sig_overlays = ""
 	_refresh()
 
@@ -2080,26 +2167,35 @@ func _update_peek_nodes() -> void:
 			anchor.size = (rects[i] as Rect2).size
 			var sb := anchor.get_theme_stylebox("panel") as StyleBoxFlat
 			if sb != null:
-				sb.bg_color = Color(0.30, 0.85, 0.40, 0.45) if _peek_open \
-					else Color(1.0, 0.85, 0.25, 0.30)
-	_peek_prompt.visible = required and not _peek_open
+				var zone := EKTableLayout.color_for(viewer_id)
+				sb.bg_color = Color(zone.r, zone.g, zone.b, \
+					0.55 if _peek_open else 0.32)
+				sb.border_color = zone
+			var eye := anchor.get_child(0) as Label
+			if eye != null:
+				eye.text = "👁\n%s\nنگه دار" % player_label(viewer_id)
+	var held_id := _held_drag_card_id()
+	_peek_prompt.visible = required and not _peek_open and held_id < 0
 	if _peek_prompt.visible:
 		var sb2 := _panel_style(EKTableLayout.color_for(viewer_id)
-			.darkened(0.25))
+			.darkened(0.45))
 		sb2.set_border_width_all(5)
 		sb2.border_color = Color(1.0, 0.85, 0.25)
 		_peek_prompt.add_theme_stylebox_override("panel", sb2)
 		(_peek_prompt.get_node("prompt_label") as Label).text = \
-			"👁 دست %s\n\nشستت را روی نوار کناری\nنگه دار تا دستت باز شود؛\nبا دست دیگر بازی کن.\nرها کنی، فوراً مخفی می‌شود." \
+			"👁 دست %s\n\nشستت را روی نوار کناری رنگی خودت\nنگه دار تا دستت باز شود؛\nبا دست دیگر بازی کن.\nرها کنی بقیهٔ دست مخفی می‌شود؛\nفقط کارت بیرون‌کشیده دیده می‌ماند." \
 			% player_label(viewer_id)
-	_peek_frame.visible = required and _peek_open
+	_peek_frame.visible = required and (_peek_open or held_id >= 0)
+	_peek_frame_label.visible = _peek_frame.visible
 	if _peek_frame.visible:
 		var fsb := StyleBoxFlat.new()
 		fsb.bg_color = Color(0, 0, 0, 0)
 		fsb.set_border_width_all(10)
 		fsb.border_color = EKTableLayout.color_for(viewer_id)
 		_peek_frame.add_theme_stylebox_override("panel", fsb)
-		_peek_frame_label.text = "👁 دست %s باز است" % player_label(viewer_id)
+		_peek_frame_label.text = "👁 دست %s باز است" % player_label(viewer_id) \
+			if _peek_open else \
+			"🃏 کارت %s بیرون است؛ بقیهٔ دست مخفی است" % player_label(viewer_id)
 
 
 ## Public kitten-chance: kittens left in deck / deck size (gauge).
@@ -2302,7 +2398,24 @@ func _finish_explosion_summary() -> void:
 	_drive()
 
 
+func _show_turn_banner(pid: int) -> void:
+	if pid < 0 or pid == _last_turn_banner_pid or _turn_banner == null:
+		return
+	_last_turn_banner_pid = pid
+	var sb := _panel_style(EKTableLayout.color_for(pid).darkened(0.25))
+	sb.set_border_width_all(4)
+	sb.border_color = Color(1.0, 0.85, 0.25)
+	_turn_banner.add_theme_stylebox_override("panel", sb)
+	_turn_banner_label.text = "🎯 نوبت %s" % player_label(pid)
+	_turn_banner.visible = true
+	_turn_banner_time = 1.8
+
+
 func _process(delta: float) -> void:
+	if _turn_banner_time > 0.0:
+		_turn_banner_time -= delta
+		if _turn_banner_time <= 0.0 and _turn_banner != null:
+			_turn_banner.visible = false
 	_animate_fan(delta)
 	_update_play_zone()
 	_update_peek_nodes()
@@ -2439,14 +2552,19 @@ func _drive() -> void:
 		_refresh()
 		return
 	if is_human(acting):
-		if human_count() > 1 and viewer_id != acting:
-			_show_pass_cover(acting)
-			_refresh()
-			return
-		viewer_id = acting
+		# v1.10: no blocking «من بازیکن فلان هستم» window. The new
+		# player's hand stays hidden behind their own thumb zone;
+		# a brief banner + highlighted seat/anchor say whose turn.
+		if viewer_id != acting:
+			_close_peek()
+			selected_ids.clear()
+			viewer_id = acting
+			if human_count() > 1:
+				_show_turn_banner(acting)
 		_refresh()
 		return
 	# AI turn: show the sole human's hand (planning), else nobody's.
+	_last_turn_banner_pid = -1
 	viewer_id = sole_human_id()
 	_refresh()
 	if engine.state.stage == EKGameState.STAGE_DEFUSE:
@@ -3502,13 +3620,23 @@ func _input(event: InputEvent) -> void:
 		return
 	if _peek_required() and not _peek_open:
 		# Hand closed: only the anchor (touch above, or mouse hold
-		# for desktop/testing) can open it.
+		# for desktop/testing) can open it — plus the v1.10 held
+		# card, which its own finger may still move and release.
 		if event is InputEventMouseButton:
 			var mb0 := event as InputEventMouseButton
 			if mb0.button_index == MOUSE_BUTTON_LEFT and mb0.pressed \
 					and _in_anchor_zone(mb0.global_position):
 				_anchor_mouse = true
 				_peek_anchor_down()
+			elif mb0.button_index == MOUSE_BUTTON_LEFT \
+					and not mb0.pressed and _held_drag_card_id() >= 0 \
+					and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+				_fan_release(mb0.global_position)
+		elif event is InputEventMouseMotion \
+				and _held_drag_card_id() >= 0 \
+				and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+			var mm0 := event as InputEventMouseMotion
+			_fan_motion(mm0.global_position, mm0.velocity)
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -3597,7 +3725,12 @@ func _on_touch_drag(sd: InputEventScreenDrag) -> void:
 
 ## Press from a non-emulated (second+) finger.
 func _manual_press(index: int, pos: Vector2) -> void:
-	# Topmost real control first: buttons/slider/seat/scroll/field in
+	# v1.10: while a dragged card is out and the rest of the hand is
+	# hidden, no new finger may press anything (anchor re-press is
+	# handled before this); the card finger owns the stage.
+	if _peek_required() and not _peek_open and _held_drag_card_id() >= 0:
+		return
+	# Topmost real control first:
 	# any screen or overlay, even while the anchor thumb is held.
 	var hit := _hit_control(pos)
 	var control: Control = hit.get("control")
@@ -3682,6 +3815,7 @@ func _manual_release(index: int, pos: Vector2, canceled: bool) -> void:
 			_browse_id = -1
 			_clear_pair_ghost()
 			_layout_fan()
+			_refresh() # v1.10: returned card re-hides with the hand
 		else:
 			_fan_release(pos)
 	elif not _deck_pull.is_empty() \
@@ -4053,6 +4187,7 @@ func _fan_release(pos: Vector2) -> void:
 					_hand_box.move_child(views[vi], vi)
 				_click()
 		_layout_fan()
+		_refresh() # v1.10: returned card re-hides if thumb is up
 		return
 	# Browse release: a short tap selects, a slide just ends browsing.
 	if not was_moved and not card.is_empty():
@@ -4338,15 +4473,27 @@ func _refresh_overlays(view: Dictionary) -> void:
 	# During a Nope window in a multi-human game the phone is shared:
 	# the viewer's fan hand must not sit on top of (or leak through)
 	# the reaction overlay. A sole human keeps their hand visible.
+	var held_id := _held_drag_card_id()
 	var hide_hand := _cover_mode != "" or not _kitten_reveal.is_empty() \
 		or (engine.pending_open() and human_count() > 1
-			and not (_claim_pid == viewer_id and _peek_open)) \
-		or (_peek_required() and not _peek_open) \
+			and not (_claim_pid == viewer_id
+				and (_peek_open or held_id >= 0))) \
+		or (_peek_required() and not _peek_open and held_id < 0) \
 		or not _pending_explosion.is_empty()
 	if _hand_box != null:
 		_hand_box.visible = not hide_hand
+		# v1.10: with the thumb up only the dragged-out card shows.
+		for cid in _hand_views.keys():
+			var cv = _hand_views[cid]
+			if cv != null and is_instance_valid(cv):
+				(cv as Control).visible = not hide_hand \
+					and (_peek_open or held_id < 0 \
+						or int(cid) == held_id)
 	if _hand_title != null:
-		_hand_title.visible = not hide_hand
+		_hand_title.visible = not hide_hand and held_id < 0
+	if _desc_label != null:
+		_desc_label.visible = not hide_hand and held_id < 0 \
+			and (not _peek_required() or _peek_open)
 	if _cover_mode != "" and rebuild:
 		_build_cover()
 	_nope_overlay.visible = engine.pending_open() and _cover_mode == "" \
@@ -4389,13 +4536,6 @@ func _refresh_overlays(view: Dictionary) -> void:
 		_build_result()
 
 
-func _show_pass_cover(pid: int) -> void:
-	_cover_mode = "pass"
-	_cover_for = pid
-	viewer_id = -1
-	selected_ids.clear()
-
-
 func _show_privacy_cover() -> void:
 	_cover_mode = "privacy"
 	_cover_for = -1
@@ -4403,37 +4543,20 @@ func _show_privacy_cover() -> void:
 
 
 func _build_cover() -> void:
+	# v1.10: the only cover left is the background privacy cover.
+	# Turn changes never block on a «من بازیکن فلان هستم» window.
 	_clear_box(_cover_box)
-	if _cover_mode == "privacy":
-		_cover_box.add_child(_label("🔒", 72))
-		_cover_box.add_child(_label("دست‌ها مخفی شدند", 34, true))
-		_cover_box.add_child(_label(
-			"بازی از صفحه خارج شد؛ برای ادامه لمس کن.", 22))
-		var resume := _big_button("ادامه بده 👆", Color(0.16, 0.55, 0.30))
-		resume.pressed.connect(func() -> void:
-			_click()
-			_cover_mode = ""
-			_refresh()
-			_drive())
-		_cover_box.add_child(resume)
-	else:
-		_cover_box.add_child(_label("📱➡️🙋", 64))
-		_cover_box.add_child(_label("گوشی را به %s بده" % player_label(_cover_for),
-			34, true))
-		_cover_box.add_child(_label(
-			"دست بازیکن قبلی مخفی شده است. فقط %s دکمه را بزند!"
-			% player_label(_cover_for), 22))
-		var reveal := _big_button("من %s هستم — دستم را نشان بده 👆"
-			% player_label(_cover_for), Color(0.16, 0.55, 0.30))
-		reveal.custom_minimum_size = Vector2(0, 88)
-		var pid := _cover_for
-		reveal.pressed.connect(func() -> void:
-			_click()
-			_cover_mode = ""
-			viewer_id = pid
-			_refresh()
-			_drive())
-		_cover_box.add_child(reveal)
+	_cover_box.add_child(_label("🔒", 72))
+	_cover_box.add_child(_label("دست‌ها مخفی شدند", 34, true))
+	_cover_box.add_child(_label(
+		"بازی از صفحه خارج شد؛ برای ادامه لمس کن.", 22))
+	var resume := _big_button("ادامه بده 👆", Color(0.16, 0.55, 0.30))
+	resume.pressed.connect(func() -> void:
+		_click()
+		_cover_mode = ""
+		_refresh()
+		_drive())
+	_cover_box.add_child(resume)
 
 
 func _build_nope() -> void:
@@ -4791,14 +4914,24 @@ func run_smoke() -> bool:
 	var game_log_lines := log_lines.size()
 	if game_log_lines < 3:
 		failures.append("event log too short: %d" % game_log_lines)
-	# Pass & play cover: 2 humans must hide the hand between turns.
+	# v1.10: no blocking pass window. 2 humans: acting player is the
+	# viewer at once, banner shows, hand hidden behind thumb zone.
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "الف"},
 		{"kind": "human", "difficulty": "", "name": "ب"},
 	], 777, 400)
 	await get_tree().process_frame
-	if _cover_mode != "pass" or viewer_id != -1:
-		failures.append("pass cover not shown for 2-human game")
+	if _cover_mode != "" or _cover_overlay.visible:
+		failures.append("v1.10 blocking pass window still shown")
+	if viewer_id != engine.acting_player_id():
+		failures.append("v1.10 viewer is not the acting player")
+	if not _turn_banner.visible \
+			or not ("نوبت" in _turn_banner_label.text):
+		failures.append("v1.10 turn banner not shown")
+	if _turn_banner.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+		failures.append("v1.10 turn banner blocks touches")
+	if _hand_box.visible:
+		failures.append("v1.10 hand visible before thumb zone held")
 	_show_privacy_cover()
 	if _cover_mode != "privacy":
 		failures.append("privacy cover not shown")
@@ -5023,13 +5156,21 @@ func run_smoke() -> bool:
 	if not _draw_reveal_active or _draw_reveal_for != drawer:
 		failures.append("v1.5 draw reveal not active for drawer")
 	if _cover_mode != "" or viewer_id != drawer:
-		failures.append("v1.5 pass cover came before draw reveal")
+		failures.append("v1.10 window came before draw reveal")
 	await get_tree().create_timer(0.35).timeout
 	if _draw_reveal_active:
 		failures.append("v1.5 draw reveal never finished")
-	if human_count() > 1 and engine.acting_player_id() != drawer \
-			and _cover_mode != "pass":
-		failures.append("v1.5 pass cover missing after draw reveal")
+	if human_count() > 1 and engine.acting_player_id() != drawer:
+		# v1.10: straight to next player, banner, no window, and
+		# their hand hidden until their own thumb is down.
+		if _cover_mode != "" or _cover_overlay.visible:
+			failures.append("v1.10 pass window after draw reveal")
+		if viewer_id != engine.acting_player_id():
+			failures.append("v1.10 next viewer wrong after draw")
+		if not _turn_banner.visible:
+			failures.append("v1.10 banner missing after draw reveal")
+		if _hand_box.visible:
+			failures.append("v1.10 next hand visible without thumb")
 	# Discard drop: pick up a playable card, release on discard pile.
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "انسان"},
@@ -5203,7 +5344,9 @@ func run_smoke() -> bool:
 	if engine.state.draw_pile.size() != pile_v18 - 1:
 		failures.append("v1.8 second finger deck pull did not draw")
 	touch.call(0, anchor_pos, false)
-	# Anchor release mid-drag cancels safely, card not played.
+	# v1.10: anchor release mid-drag keeps the dragged card out,
+	# hides the rest; re-press reopens without duplicating it;
+	# returning it re-hides everything. Card is never played.
 	setup_peek_game.call()
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -5216,14 +5359,53 @@ func run_smoke() -> bool:
 	var card_pos3 := _card_centre_global(990)
 	touch.call(1, card_pos3, true)
 	tdrag.call(1, card_pos3 + Vector2(0, -60))
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.10 pickup before thumb release failed")
 	var discard_v18b: int = engine.state.discard_pile.size()
 	touch.call(0, anchor_pos, false)
 	_refresh()
-	if not _drag.is_empty() or _peek_open or _hand_box.visible:
-		failures.append("v1.8 anchor release did not cancel drag/hide hand")
+	if _peek_open or _held_drag_card_id() != 990:
+		failures.append("v1.10 dragged card not held out after thumb up")
+	if not _hand_box.visible or not (_hand_views[990] as Control).visible:
+		failures.append("v1.10 held card not visible after thumb up")
+	if (_hand_views[991] as Control).visible or _hand_title.visible:
+		failures.append("v1.10 rest of hand leaked after thumb up")
+	if _peek_prompt.visible:
+		failures.append("v1.10 peek prompt covers held card")
 	if engine.state.discard_pile.size() != discard_v18b:
-		failures.append("v1.8 cancelled drag still played the card")
-	touch.call(1, card_pos3, false)
+		failures.append("v1.10 held drag played the card by itself")
+	# Card finger still moves it while the thumb is up.
+	tdrag.call(1, Vector2(360, 700))
+	if int(_drag.get("card_id", -1)) != 990:
+		failures.append("v1.10 held card lost its finger")
+	# Re-press thumb: hand reopens, same single dragged card view.
+	var views_before := _hand_views.size()
+	touch.call(2, anchor_pos, true)
+	_refresh()
+	if not _peek_open or not (_hand_views[991] as Control).visible:
+		failures.append("v1.10 thumb re-press did not reopen hand")
+	if _hand_views.size() != views_before \
+			or int(_drag.get("card_id", -1)) != 990:
+		failures.append("v1.10 thumb re-press duplicated dragged card")
+	var held_views := 0
+	for child in _hand_box.get_children():
+		if child is EKCardView \
+				and int(child.card.get("id", -1)) == 990:
+			held_views += 1
+	if held_views != 1:
+		failures.append("v1.10 dragged card view duplicated: %d" % held_views)
+	# Thumb up again, then return the card: everything re-hides.
+	touch.call(2, anchor_pos, false)
+	_refresh()
+	if _held_drag_card_id() != 990:
+		failures.append("v1.10 card not held out on second thumb up")
+	touch.call(1, _hand_box.get_global_rect().get_center(), false)
+	_refresh()
+	if not _drag.is_empty() or _hand_box.visible \
+			or (_hand_views[990] as Control).visible:
+		failures.append("v1.10 returned card did not re-hide")
+	if engine.state.discard_pile.size() != discard_v18b:
+		failures.append("v1.10 returned card was played")
 	# Large hand (14 cards): fan fits width, two-touch browse +
 	# pickup + play still work with the anchor held.
 	setup_peek_game.call()

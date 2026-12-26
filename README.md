@@ -313,3 +313,18 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
 - Tests: core 441, AI 881, table 60, UI smoke PASS incl. v1.9
   bar-only pending, circle, real+bluff claim, steal give assertions.
   Screenshots normal + tall 720x1600 in screenshots/v19/ reviewed.
+
+## v1.10 thumb zone + no pass window
+- Per-player coloured thumb zone (named anchor): hold to reveal your
+  own hand. Drag a card out and lift the thumb — only that card stays
+  visible, the rest of the hand hides; return/cancel it and it
+  re-hides; re-pressing the thumb reopens the hand with the same
+  single dragged card (no duplicate).
+- The blocking «من بازیکن فلان هستم» window is gone: turn changes
+  show a brief non-blocking «نوبت …» banner, the active seat stays
+  highlighted and the anchor carries the player's colour and name.
+  The background privacy cover remains.
+- Tests: core 441, AI 881, table 60, UI smoke PASS incl. v1.10
+  thumb-release held card, re-press no-duplicate, return re-hide,
+  no-window/banner assertions. Screenshots normal + tall 720x1600
+  in screenshots/v110/ reviewed; emoji tofu in Xvfb only.
