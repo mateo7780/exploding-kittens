@@ -352,3 +352,18 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   dismiss double-tap guard, stale AI busy flag cannot stall a new
   game. Tests: core 441, AI 881, table 60, UI smoke PASS.
   Screenshots normal + tall 720x1600 in screenshots/v112/ reviewed.
+
+## v1.13 single thumb zone, draw insert, table-only with bots
+
+- Thumb zone: ONE zone only, middle of the left edge (higher than the
+  old lower-third strips); the right anchor is gone. Held-card and
+  multitouch behaviour unchanged.
+- Draw insert: the drawn card slides along a soft arc into its exact
+  fan slot while neighbours part; the hand never suddenly disappears
+  and the card never returns to the deck. The face flips privately
+  only while the hand is open; with the hand hidden it travels
+  face-down into the hand position.
+- Drawing from the centre deck no longer requires holding the thumb.
+- Pass & Play removed entirely: table mode is the only mode, and in
+  table setup every seat can be human or a bot (easy/medium/hard).
+  Menu has no mode selector; at least one human is enforced.

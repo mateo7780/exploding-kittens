@@ -23,8 +23,8 @@ const PICKUP_PULL_PX := 30.0
 ## toward the player's own seat/hand (down, in the private view) and
 ## released there to commit the draw; releasing earlier snaps it back.
 const DRAW_PULL_THRESHOLD := 110.0
-const MODE_LABELS := ["تک‌نفره با ربات 🤖", "دست‌به‌دست 📱", "حالت میز 🪑"]
-const MODE_VALUES := ["solo", "pass", "table"]
+# v1.13 (Hosein): Pass & Play removed entirely — table mode only,
+# with bots selectable per seat in the table setup.
 const FA_DIGITS := ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"]
 const KIND_LABELS := ["انسان 🙋", "هوش مصنوعی آسان 🤖", "هوش مصنوعی متوسط 🤖",
 	"هوش مصنوعی سخت 🤖"]
@@ -41,7 +41,7 @@ var viewer_id := -1 # whose hand is on screen (-1 = nobody / AI turn)
 var selected_ids: Array = []
 var log_lines: Array[String] = []
 var fast_mode := false # smoke test / screenshot: near-zero delays
-var game_mode := "pass" # "solo" | "pass" | "table"
+var game_mode := "table" # v1.13: table mode is the only mode
 var seat_order: Array = [] # table mode: player ids by seat (clockwise)
 var table_public := true # table mode: phone on table vs picked up privately
 var _picked_up_for := -1 # player currently holding the phone (table mode)
@@ -101,6 +101,7 @@ var _draw_anim_from := Vector2.INF # v1.11: where the pulled card was released
 var _last_draw_anim := {} # {from, to} of the last drawn-card flight (smoke)
 var _draw_reveal_active := false # v1.5: drawn card shown privately before pass cover
 var _draw_reveal_for := -1
+var _draw_insert_cid := -1 # fan view hidden while its card flies in
 # --- v1.7: Peek anchor, Nope freeze, draw suspense, defuse timer,
 # explosion summary, kitten-chance gauge.
 const DEFUSE_TIMER_SEC := 6.0
@@ -178,7 +179,6 @@ var _click_player: AudioStreamPlayer
 
 # --- menu nodes
 var _menu_panel: Control
-var _mode_option: OptionButton
 var _count_option: OptionButton
 var _slots_box: VBoxContainer
 var _slot_kinds: Array[int] = [0, 2, 1, 2, 3] # index into KIND_VALUES
@@ -252,6 +252,7 @@ func _ready() -> void:
 			{"kind": "human", "difficulty": "", "name": "سارا"},
 			{"kind": "ai", "difficulty": "medium", "name": "ربات"},
 		], 20261225, PENDING_WINDOW_MS)
+		_enter_private_view(engine.acting_player_id())
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-cover="))
 	elif _arg_value(args, "--screenshot-seating=") != "":
@@ -296,6 +297,7 @@ func _ready() -> void:
 			{"kind": "ai", "difficulty": "medium", "name": "ربات ۱"},
 			{"kind": "ai", "difficulty": "hard", "name": "ربات ۲"},
 		], 20261225, PENDING_WINDOW_MS)
+		_enter_private_view(0)
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-game="))
 
@@ -327,7 +329,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 	], 20261226, PENDING_WINDOW_MS)
 	engine.state.play_order = [0, 1, 2]
 	engine.state.current_pos = 0
-	viewer_id = 0
+	_enter_private_view(0)
 	var crafted: Array = []
 	var specs := [[EKCard.ATTACK, 0], [EKCard.SKIP, 0], [EKCard.CAT_CARD, 1],
 		[EKCard.CAT_CARD, 1], [EKCard.FAVOR, 0], [EKCard.NOPE, 0],
@@ -395,8 +397,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
 			], 20261226, PENDING_WINDOW_MS)
 			_cover_mode = ""
-			viewer_id = engine.acting_player_id()
-			_refresh()
+			_enter_private_view(engine.acting_player_id())
 			if state_name == "peekopen":
 				_peek_anchor_down()
 		"nopefreeze":
@@ -421,7 +422,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 			engine.state.play_order = [0, 1, 2]
 			engine.state.current_pos = 0
 			_cover_mode = ""
-			viewer_id = 0
+			_enter_private_view(0)
 			var big: Array = []
 			var types := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
 				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
@@ -490,9 +491,8 @@ func _setup_screenshot_state(state_name: String) -> void:
 			], 20261226, PENDING_WINDOW_MS)
 			engine.state.play_order = [0, 1, 2]
 			engine.state.current_pos = 0
-			viewer_id = -1
 			_last_turn_banner_pid = -1
-			_drive()
+			_enter_private_view(0)
 			if state_name == "heldcard":
 				engine.state.player_by_id(0).hand = [
 					EKCard.new(1101, EKCard.ATTACK, 0),
@@ -525,7 +525,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 			engine.state.play_order = [0, 1, 2]
 			engine.state.current_pos = 0
 			_cover_mode = ""
-			viewer_id = 0
+			_enter_private_view(0)
 			var big3: Array = []
 			var types3 := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
 				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
@@ -853,8 +853,9 @@ func _build_v17_nodes() -> void:
 	_peek_prompt.z_index = 320
 	_peek_prompt.z_as_relative = false
 	_peek_prompt.set_anchors_preset(Control.PRESET_CENTER)
-	_peek_prompt.offset_left = -310
-	_peek_prompt.offset_right = 310
+	# v1.13: shifted right, clear of the single left thumb zone.
+	_peek_prompt.offset_left = -224
+	_peek_prompt.offset_right = 336
 	_peek_prompt.offset_top = -150
 	_peek_prompt.offset_bottom = 150
 	var prompt_label := _label("", 27, true)
@@ -1035,23 +1036,7 @@ func _build_menu() -> void:
 	box.add_child(_label("🐱💥", 72))
 	box.add_child(_label("Exploding Cats", 54, true))
 	box.add_child(_label("گربه‌های انفجاری — بازی کارتی آفلاین", 28, true))
-	box.add_child(_label("تک‌نفره با ربات، دست‌به‌دست روی یک گوشی، یا حالت میز: گوشی وسط میز و هرکس دکمهٔ «نه!»ی خودش را دارد.", 22))
-
-	var mode_row := HBoxContainer.new()
-	mode_row.add_theme_constant_override("separation", 14)
-	mode_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	mode_row.add_child(_label("حالت بازی:", 26, true))
-	_mode_option = OptionButton.new()
-	_mode_option.custom_minimum_size = Vector2(330, 64)
-	_mode_option.add_theme_font_size_override("font_size", 25)
-	for i in MODE_LABELS.size():
-		_mode_option.add_item(MODE_LABELS[i], i)
-	_mode_option.selected = 1 # pass-and-play (previous default)
-	_mode_option.item_selected.connect(func(_i: int) -> void:
-		_click()
-		_rebuild_slots())
-	mode_row.add_child(_mode_option)
-	box.add_child(mode_row)
+	box.add_child(_label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", 22))
 
 	var count_row := HBoxContainer.new()
 	count_row.add_theme_constant_override("separation", 14)
@@ -1107,11 +1092,11 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🚫 نه!: خارج از نوبت، در پنجرهٔ واکنش، اثر کارت دیگران را خنثی می‌کنی؛ «نه» روی «نه» اثر را برمی‌گرداند.
 🧯 خنثی: فقط هنگام کشیدن گربهٔ انفجاری؛ گربه را مخفیانه هر جای دسته برمی‌گردانی.
 
-در حالت چندنفره روی یک گوشی هیچ پنجرهٔ «من بازیکن فلان هستم»ی نیست؛ فقط بنر کوتاه «نوبت …» می‌آید و دست هرکس تا وقتی شست خودش روی نوار کناری نباشد مخفی می‌ماند.
+هیچ پنجرهٔ «من بازیکن فلان هستم»ی نیست؛ فقط بنر کوتاه «نوبت …» می‌آید و دست هرکس تا وقتی شست خودش روی نوار سمت چپ وسط صفحه نباشد مخفی می‌ماند. کشیدن کارت از دستهٔ وسط به شست نیاز ندارد.
 🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
 🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش وسط صفحه تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
-👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار کناری رنگی خودت را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
-💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! در حالت دست‌به‌دست تایمر از لحظهٔ «آماده‌ام» شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
+👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار رنگی سمت چپ وسط صفحه را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
+💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! در بازی چندانسانی تایمر از لحظهٔ «آماده‌ام» شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
 🎲 کنار دسته «شانس گربه» همیشه معلوم است و بعد از هر انفجار خلاصهٔ آنچه مانده ۵ ثانیه نشان داده می‌شود.
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
@@ -1131,12 +1116,8 @@ func _rebuild_slots() -> void:
 		name_edit.text_changed.connect(func(t: String) -> void:
 			_slot_names[idx] = t)
 		row.add_child(name_edit)
-		var mode: String = MODE_VALUES[_mode_option.selected] \
-			if _mode_option != null else "pass"
-		if mode == "table":
-			_slot_kinds[i] = 0
-		elif mode == "solo":
-			_slot_kinds[i] = 0 if i == 0 else maxi(1, _slot_kinds[i])
+		# v1.13: every seat freely human or bot (difficulty) —
+		# table mode is the only mode, bots included.
 		var kind := OptionButton.new()
 		kind.custom_minimum_size = Vector2(300, 60)
 		kind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1144,7 +1125,6 @@ func _rebuild_slots() -> void:
 		for k in KIND_LABELS.size():
 			kind.add_item(KIND_LABELS[k], k)
 		kind.selected = _slot_kinds[i]
-		kind.disabled = mode == "table" or (mode == "solo" and i == 0)
 		kind.item_selected.connect(func(sel: int) -> void:
 			_slot_kinds[idx] = kind.get_item_id(sel))
 		row.add_child(kind)
@@ -1165,31 +1145,17 @@ func _menu_configs() -> Array:
 
 
 func _start_from_menu() -> void:
-	var mode: String = MODE_VALUES[_mode_option.selected]
+	# v1.13: table mode only; seat kinds (human/bot+difficulty)
+	# are kept exactly as chosen. At least one human must play.
 	var cfgs := _menu_configs()
-	if mode == "solo":
-		for i in cfgs.size():
-			if i == 0:
-				cfgs[i] = {"kind": "human", "difficulty": "",
-					"name": cfgs[i]["name"]}
-			elif String(cfgs[i]["kind"]) == "human":
-				cfgs[i] = {"kind": "ai", "difficulty": "medium",
-					"name": cfgs[i]["name"]}
-		start_game(cfgs, 0, PENDING_WINDOW_MS, "solo")
-	elif mode == "table":
-		for i in cfgs.size():
-			cfgs[i] = {"kind": "human", "difficulty": "",
-				"name": cfgs[i]["name"]}
-		_show_seating(cfgs)
-	else:
-		var humans := 0
-		for c in cfgs:
-			if String(c["kind"]) == "human":
-				humans += 1
-		if humans < 2 and cfgs.size() > 1:
-			cfgs[1] = {"kind": "human", "difficulty": "",
-				"name": cfgs[1]["name"]}
-		start_game(cfgs, 0, PENDING_WINDOW_MS, "pass")
+	var humans := 0
+	for c in cfgs:
+		if String(c["kind"]) == "human":
+			humans += 1
+	if humans == 0 and not cfgs.is_empty():
+		cfgs[0] = {"kind": "human", "difficulty": "",
+			"name": cfgs[0]["name"]}
+	_show_seating(cfgs)
 
 
 func _table_demo_configs() -> Array:
@@ -1533,8 +1499,10 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	box.add_theme_constant_override("separation", 4)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
-	var name_label := _label("%s %s" % [EKTableLayout.avatar_for(pid),
-		String(configs[pid].get("name", "بازیکن"))], 27, true)
+	var is_bot := String(configs[pid].get("kind", "human")) != "human"
+	var name_label := _label("%s %s%s" % [EKTableLayout.avatar_for(pid),
+		String(configs[pid].get("name", "بازیکن")),
+		" 🤖" if is_bot else ""], 27, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
 	var info := _label("", 20)
@@ -1564,7 +1532,10 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 		box.add_child(centre_row)
 		root.set_meta("nope", nope)
 	else:
-		info.text = "✋ بکش و جابه‌جا کن"
+		info.text = "🤖 ربات %s · ✋ بکش و جابه‌جا کن" % \
+			{"easy": "آسان", "medium": "متوسط", "hard": "سخت"}.get(
+				String(configs[pid].get("difficulty", "medium")), "") \
+			if is_bot else "✋ بکش و جابه‌جا کن"
 	root.set_meta("panel", panel)
 	root.set_meta("info", info)
 	root.set_meta("name_label", name_label)
@@ -1764,7 +1735,7 @@ func _refresh_table() -> void:
 		if _table_bar.visible:
 			_table_bar.max_value = STEAL_GIVE_SEC
 			_table_bar.value = maxf(0.0, _steal_time_left)
-		if acting >= 0 and _steal_pid < 0:
+		if acting >= 0 and is_human(acting) and _steal_pid < 0:
 			var pickup := _big_button("📱 من %s هستم" % player_label(acting),
 				EKTableLayout.color_for(acting).darkened(0.15))
 			pickup.pressed.connect(func() -> void: _pick_up_phone(acting))
@@ -1804,7 +1775,7 @@ func _update_table_arrow() -> void:
 ## from the current player's panel to the next player's panel.
 func _update_game_arrow() -> void:
 	if _game_arrow == null or engine == null or _player_widgets.is_empty() \
-			or game_mode == "table" or not _game_panel.visible:
+			or not _game_panel.visible:
 		if _game_arrow != null:
 			_game_arrow.visible = false
 		return
@@ -1837,15 +1808,23 @@ func _update_game_arrow() -> void:
 	_game_arrow.visible = true
 
 
-## Private pickup: only the acting player sees their hand / private stage.
-func _pick_up_phone(pid: int) -> void:
-	_click()
+## Private view of one player (table mode pickup): hand behind
+## their thumb zone, brief turn banner, no blocking window.
+func _enter_private_view(pid: int) -> void:
 	table_public = false
 	_picked_up_for = pid
 	viewer_id = pid
 	_table_panel.visible = false
 	_game_panel.visible = true
+	if human_count() > 1:
+		_show_turn_banner(pid)
 	_refresh()
+
+
+## Private pickup: only the acting player sees their hand / private stage.
+func _pick_up_phone(pid: int) -> void:
+	_click()
+	_enter_private_view(pid)
 	_drive()
 
 
@@ -2010,11 +1989,11 @@ func _show_menu() -> void:
 
 
 func start_game(p_configs: Array, seed_value := 0,
-		pending_ms := PENDING_WINDOW_MS, mode := "pass",
+		pending_ms := PENDING_WINDOW_MS, mode := "table",
 		p_seat_order: Array = []) -> void:
 	_generation += 1
 	configs = p_configs.duplicate(true)
-	game_mode = mode
+	game_mode = "table" # v1.13: only mode; legacy arg ignored
 	seat_order = p_seat_order.duplicate()
 	if game_mode == "table" and seat_order.size() != configs.size():
 		seat_order = []
@@ -2052,6 +2031,7 @@ func start_game(p_configs: Array, seed_value := 0,
 	_kitten_reveal = {}
 	_draw_reveal_active = false
 	_draw_reveal_for = -1
+	_draw_insert_cid = -1
 	_peek_open = false
 	_anchor_touch_index = -1
 	_anchor_mouse = false
@@ -2104,14 +2084,16 @@ func _peek_required() -> bool:
 
 
 func _anchor_rects() -> Array:
+	# v1.13 (Hosein): ONE thumb zone only, middle of the LEFT edge
+	# («وسط گوشه سمت چپ، یدونه هم کافیه»), higher than the old
+	# lower-third strips and vertically centred for a natural grip.
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0:
 		vp = Vector2(720, 1280)
 	var w := 76.0
-	var top := vp.y * 0.52
-	var h := vp.y * 0.24 # ends at 76% height: clear of the bottom edge
-	return [Rect2(Vector2(0, top), Vector2(w, h)),
-		Rect2(Vector2(vp.x - w, top), Vector2(w, h))]
+	var h := vp.y * 0.24
+	var top := (vp.y - h) * 0.5 # centred: 38%..62% of height
+	return [Rect2(Vector2(0, top), Vector2(w, h))]
 
 
 func _in_anchor_zone(pos: Vector2) -> bool:
@@ -2215,9 +2197,13 @@ func _peek_anchor_up() -> void:
 		# Keep the dragged card out; cancel everything else. The
 		# defuse/claim/steal timers keep running either way.
 		_browse_id = -1
-		if not _deck_pull.is_empty():
-			_deck_pull = {}
-			_clear_pull_card()
+		for idx in _touch_gestures.keys():
+			_cancel_touch_gesture(int(idx))
+		_touch_gestures.clear()
+	elif not _deck_pull.is_empty():
+		# v1.13: a deck pull in progress survives thumb release —
+		# drawing never required the thumb in the first place.
+		_browse_id = -1
 		for idx in _touch_gestures.keys():
 			_cancel_touch_gesture(int(idx))
 		_touch_gestures.clear()
@@ -2240,8 +2226,10 @@ func _update_peek_nodes() -> void:
 		return
 	var required := _peek_required()
 	var rects := _anchor_rects()
-	for i in 2:
-		var anchor: PanelContainer = _anchor_left if i == 0 else _anchor_right
+	if _anchor_right != null:
+		_anchor_right.visible = false # v1.13: single left zone only
+	for i in rects.size():
+		var anchor: PanelContainer = _anchor_left
 		anchor.visible = required
 		if required:
 			anchor.position = (rects[i] as Rect2).position
@@ -2264,7 +2252,7 @@ func _update_peek_nodes() -> void:
 		sb2.border_color = Color(1.0, 0.85, 0.25)
 		_peek_prompt.add_theme_stylebox_override("panel", sb2)
 		(_peek_prompt.get_node("prompt_label") as Label).text = \
-			"👁 دست %s\n\nشستت را روی نوار کناری رنگی خودت\nنگه دار تا دستت باز شود؛\nبا دست دیگر بازی کن.\nرها کنی بقیهٔ دست مخفی می‌شود؛\nفقط کارت بیرون‌کشیده دیده می‌ماند." \
+			"👁 دست %s\n\nشستت را روی نوار رنگی سمت چپ وسط صفحه\nنگه دار تا دستت باز شود؛\nبا دست دیگر بازی کن.\nرها کنی بقیهٔ دست مخفی می‌شود؛\nفقط کارت بیرون‌کشیده دیده می‌ماند.\nکشیدن کارت از دسته به شست نیاز ندارد." \
 			% player_label(viewer_id)
 	_peek_frame.visible = required and (_peek_open or held_id >= 0)
 	_peek_frame_label.visible = _peek_frame.visible
@@ -2302,7 +2290,8 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	_draw_suspense_active = true
 	_suspense_token += 1
 	var token := _suspense_token
-	_close_peek()
+	# v1.13: peek stays as the thumb left it — the hand must not
+	# suddenly disappear while the card is being drawn.
 	var chance := _kitten_chance()
 	_suspense_label.text = "🃏 %s می‌کشد… شانس گربه ٪%s 💥" % [
 		player_label(pid), fa_num(int(chance["percent"]))]
@@ -2345,7 +2334,7 @@ func _begin_defuse_flow(pid: int) -> void:
 	_defuse_token += 1
 	_defuse_player = pid
 	if is_human(pid):
-		if human_count() > 1 or game_mode == "table":
+		if human_count() > 1:
 			_defuse_phase = "ready"
 			_build_defuse_ready(pid)
 		else:
@@ -2870,10 +2859,12 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 			_steal_pid = -1
 			_steal_time_left = 0.0
 			_steal_opened = false
-		# v1.7 Peek: after playing/drawing the hand closes and the
-		# phone becomes the public stage again (Nope window etc.).
+		# v1.7 Peek: after playing the hand closes and the phone
+		# becomes the public stage again (Nope window etc.).
+		# v1.13: drawing does NOT close it — the card slides into
+		# the still-visible hand (or face-down if thumb is up).
 		if String(action.get("type", "")) in ["play_card",
-				"play_cat_pair", "draw_card", "give_card"]:
+				"play_cat_pair", "give_card"]:
 			_close_peek()
 		if String(action.get("type", "")) == "defuse":
 			_defuse_phase = ""
@@ -3430,7 +3421,7 @@ func _layout_fan() -> void:
 	if width < 100.0:
 		width = 684.0
 	# v1.11: keep edge cards clear of the thumb-anchor strips.
-	var inset := 84.0 if _peek_required() else 24.0
+	var inset := 84.0 if _peek_required() else 24.0 # left thumb zone clearance
 	width -= inset * 2.0
 	var box_h := _hand_box.size.y
 	if box_h < 100.0:
@@ -3854,24 +3845,39 @@ func _input(event: InputEvent) -> void:
 	if _cover_mode != "" or _any_overlay_visible():
 		return
 	if _peek_required() and not _peek_open:
-		# Hand closed: only the anchor (touch above, or mouse hold
-		# for desktop/testing) can open it — plus the v1.10 held
-		# card, which its own finger may still move and release.
+		# Hand closed: the anchor opens it, the v1.10 held card may
+		# still move/release — and v1.13: drawing from the centre
+		# deck never needs the thumb (it is a public turn action).
 		if event is InputEventMouseButton:
 			var mb0 := event as InputEventMouseButton
 			if mb0.button_index == MOUSE_BUTTON_LEFT and mb0.pressed \
 					and _in_anchor_zone(mb0.global_position):
 				_anchor_mouse = true
 				_peek_anchor_down()
+			elif mb0.button_index == MOUSE_BUTTON_LEFT and mb0.pressed \
+					and _held_drag_card_id() < 0 \
+					and _drag.is_empty() and _deck_pull.is_empty() \
+					and _can_draw() \
+					and _deck_global_rect().grow(14.0) \
+					.has_point(mb0.global_position):
+				_deck_press(mb0.global_position, MOUSE_OWNER)
+			elif mb0.button_index == MOUSE_BUTTON_LEFT \
+					and not mb0.pressed \
+					and not _deck_pull.is_empty() \
+					and int(_deck_pull.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+				_deck_release(mb0.global_position)
 			elif mb0.button_index == MOUSE_BUTTON_LEFT \
 					and not mb0.pressed and _held_drag_card_id() >= 0 \
 					and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
 				_fan_release(mb0.global_position)
-		elif event is InputEventMouseMotion \
-				and _held_drag_card_id() >= 0 \
-				and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+		elif event is InputEventMouseMotion:
 			var mm0 := event as InputEventMouseMotion
-			_fan_motion(mm0.global_position, mm0.velocity)
+			if not _deck_pull.is_empty() \
+					and int(_deck_pull.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+				_deck_motion(mm0.global_position)
+			elif _held_drag_card_id() >= 0 \
+					and int(_drag.get("owner", MOUSE_OWNER)) == MOUSE_OWNER:
+				_fan_motion(mm0.global_position, mm0.velocity)
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -3980,14 +3986,15 @@ func _manual_press(index: int, pos: Vector2) -> void:
 		return
 	if _cover_mode != "" or _any_overlay_visible():
 		return
-	if _peek_required() and not _peek_open:
-		return
 	if not _drag.is_empty() or not _deck_pull.is_empty():
 		return # one card/deck gesture at a time
 	if _in_anchor_zone(pos) and _peek_required():
-		return # other anchor strip while anchor already held
+		return # thumb zone while anchor already held
+	# v1.13: deck pull needs no thumb; the fan still does.
 	if _can_draw() and _deck_global_rect().grow(14.0).has_point(pos):
 		_deck_press(pos, index)
+	elif _peek_required() and not _peek_open:
+		return
 	elif viewer_id >= 0 and _hand_box.visible:
 		var card := _card_under_finger(pos)
 		if not card.is_empty():
@@ -4687,51 +4694,96 @@ func _clear_pull_card() -> void:
 	_pull_card = null
 
 
-## Private flip: the drawn face is shown only in the drawer's own
-## private view (viewer == drawer), flipping over as it lands in hand.
+## v1.13 draw insert (Hosein): the drawn card slides beautifully
+## INTO the player's fan — neighbours part as the layout retargets,
+## the card flies from where the finger released it along a soft
+## arc into its exact slot and settles there. No returning to the
+## deck, no hand suddenly disappearing, no fade-out duplicate.
+## The face flips privately only while the hand is actually open
+## (thumb held, or single-human); with the hand hidden the card
+## travels face-down into the hand position and is never revealed.
 func _animate_drawn_flip(card: Dictionary) -> void:
 	if card.is_empty() or not _game_panel.visible:
 		_clear_pull_card()
 		_draw_anim_from = Vector2.INF
 		return
 	var rect := _deck_global_rect()
-	# v1.11: start exactly where the pull was released (never back
-	# on the deck), end at the drawn card's own fan slot in hand.
 	var start := rect.position
 	if _draw_anim_from != Vector2.INF:
 		start = _draw_anim_from
 	_draw_anim_from = Vector2.INF
 	_clear_pull_card()
+	# Rebuild the hand WITH the new card first: neighbours retarget
+	# and part smoothly (fan lerp) while the card flies in.
+	_sig_hand = ""
+	_refresh()
+	_layout_fan()
 	var hand_rect := _hand_box.get_global_rect()
+	var cid := int(card.get("id", -1))
 	var dest := Vector2(hand_rect.get_center().x - rect.size.x * 0.5,
 		hand_rect.position.y + 30.0)
-	var cid := int(card.get("id", -1))
+	var dest_rot := 0.0
+	var dest_scale := Vector2.ONE
 	if _fan_targets.has(cid):
 		dest = hand_rect.position + (_fan_targets[cid]["pos"] as Vector2)
-	_last_draw_anim = {"from": start, "to": dest}
+		dest_rot = float(_fan_targets[cid].get("rot", 0.0))
+		dest_scale = _fan_targets[cid].get("scale", Vector2.ONE)
+	var hand_open := _peek_open or not _peek_required()
+	_last_draw_anim = {"from": start, "to": dest,
+		"hand_open": hand_open, "card_id": cid}
+	# Hide the real fan view until the flying card lands in its slot.
+	_draw_insert_cid = cid
+	var fan_view = _hand_views.get(cid)
+	if fan_view != null and is_instance_valid(fan_view):
+		(fan_view as Control).visible = false
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	view.z_index = 1100 # above overlays: drawer must see the face
+	view.z_index = 1100 # above overlays: drawer must see the insert
 	view.z_as_relative = false
 	view.position = start
 	view.pivot_offset = rect.size * 0.5
 	add_child(view)
-	var dur := 0.05 if fast_mode else 0.45
+	var dur := 0.05 if fast_mode else 0.55
+	var mid := (start + dest) * 0.5 + Vector2(0, -70.0) # soft arc
 	var tw := create_tween().bind_node(view)
-	tw.tween_property(view, "position", dest, dur) \
-		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.parallel().tween_property(view, "scale:x", 0.05, dur * 0.5)
-	tw.tween_callback(func() -> void: view.set_card(card, false))
-	tw.tween_property(view, "scale:x", 1.15, dur * 0.5)
-	tw.tween_interval(0.05 if fast_mode else 0.35)
-	tw.tween_property(view, "modulate:a", 0.0, 0.2)
-	tw.tween_callback(view.queue_free)
+	tw.tween_method(func(t: float) -> void:
+		if not is_instance_valid(view):
+			return
+		var a := start.lerp(mid, t)
+		var b := mid.lerp(dest, t)
+		view.position = a.lerp(b, t)
+		view.rotation_degrees = lerpf(view.rotation_degrees,
+			dest_rot, t)
+		var sc := Vector2.ONE.lerp(dest_scale, t)
+		if hand_open:
+			# Private flip midway: squeeze, swap face, open again.
+			var flip := absf(cos(t * PI))
+			sc.x *= maxf(flip, 0.06)
+			if t >= 0.5 and view.face_down:
+				view.set_card(card, false)
+		view.scale = sc, 0.0, 1.0, dur) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_callback(func() -> void:
+		_draw_insert_cid = -1
+		if is_instance_valid(view):
+			view.queue_free()
+		# Land: the real card appears exactly where the flyer was.
+		var fv = _hand_views.get(cid)
+		if fv != null and is_instance_valid(fv):
+			(fv as Control).visible = hand_open
+			(fv as Control).position = dest - hand_rect.position
+			(fv as Control).rotation_degrees = dest_rot
+			(fv as Control).scale = dest_scale
+		_sig_overlays = ""
+		_refresh())
+	if hand_open and not fast_mode:
+		tw.tween_interval(0.30) # a beat to read the new card
 	_draw_reveal_token += 1
 	_finish_draw_reveal_later(_generation, _draw_reveal_token)
 
 
 func _finish_draw_reveal_later(gen: int, token: int) -> void:
-	await get_tree().create_timer(0.1 if fast_mode else 1.25).timeout
+	await get_tree().create_timer(0.12 if fast_mode else 0.95).timeout
 	if gen != _generation or token != _draw_reveal_token or engine == null:
 		return # a newer reveal/restart owns this state
 	_draw_reveal_active = false
@@ -4825,7 +4877,8 @@ func _refresh_overlays(view: Dictionary) -> void:
 	# the viewer's fan hand must not sit on top of (or leak through)
 	# the reaction overlay. A sole human keeps their hand visible.
 	var held_id := _held_drag_card_id()
-	var hide_hand := _cover_mode != "" or not _kitten_reveal.is_empty() \
+	var hide_hand := viewer_id < 0 or _cover_mode != "" \
+		or not _kitten_reveal.is_empty() \
 		or (engine.pending_open() and human_count() > 1
 			and not (_claim_pid == viewer_id
 				and (_peek_open or held_id >= 0))) \
@@ -4838,6 +4891,7 @@ func _refresh_overlays(view: Dictionary) -> void:
 			var cv = _hand_views[cid]
 			if cv != null and is_instance_valid(cv):
 				(cv as Control).visible = not hide_hand \
+					and int(cid) != _draw_insert_cid \
 					and (_peek_open or held_id < 0 \
 						or int(cid) == held_id)
 	if _hand_title != null:
@@ -5226,6 +5280,11 @@ func run_smoke() -> bool:
 	], 424242, 400)
 	await get_tree().process_frame
 	await get_tree().process_frame
+	if game_mode != "table" or not _table_panel.visible:
+		failures.append("v1.13 game does not start on the table stage")
+	if engine.acting_player_id() >= 0 \
+			and is_human(engine.acting_player_id()):
+		_enter_private_view(engine.acting_player_id())
 	if not _game_panel.visible:
 		failures.append("game panel not visible after start")
 	if _hand_box.get_child_count() == 0:
@@ -5267,13 +5326,16 @@ func run_smoke() -> bool:
 	var game_log_lines := log_lines.size()
 	if game_log_lines < 3:
 		failures.append("event log too short: %d" % game_log_lines)
-	# v1.10: no blocking pass window. 2 humans: acting player is the
-	# viewer at once, banner shows, hand hidden behind thumb zone.
+	# v1.10/v1.13: no blocking pass window, no pass mode. Table
+	# stage first; pickup shows banner, hand behind thumb zone.
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "الف"},
 		{"kind": "human", "difficulty": "", "name": "ب"},
 	], 777, 400)
 	await get_tree().process_frame
+	if not _table_panel.visible or viewer_id != -1:
+		failures.append("v1.13 two-human game not waiting on table")
+	_enter_private_view(engine.acting_player_id())
 	if _cover_mode != "" or _cover_overlay.visible:
 		failures.append("v1.10 blocking pass window still shown")
 	if viewer_id != engine.acting_player_id():
@@ -5309,10 +5371,11 @@ func run_smoke() -> bool:
 	else:
 		if _hand_box.visible or _hand_title.visible:
 			failures.append("Nope window leaves fan hand visible")
-		if not _nope_overlay.visible:
-			failures.append("Nope overlay not visible while pending")
-		if _nope_overlay.z_index <= 200:
-			failures.append("Nope overlay below fan-card z_index")
+		# v1.13 table stage: bar only on the public table.
+		if not _table_panel.visible or not _table_bar.visible:
+			failures.append("v1.13 Nope window not on table stage")
+		if _nope_overlay.visible:
+			failures.append("v1.13 legacy Nope overlay shown in table mode")
 	# v1.3: sound OFF by default (absent setting), toggle flips+persist.
 	var absent := "user://smoke_absent_settings.cfg"
 	if FileAccess.file_exists(absent):
@@ -5375,7 +5438,7 @@ func run_smoke() -> bool:
 	], 20261226, 400)
 	engine.state.play_order = [0, 1]
 	engine.state.current_pos = 0
-	viewer_id = 0
+	_enter_private_view(0)
 	var crafted: Array = []
 	var specs := [[EKCard.ATTACK, 0], [EKCard.SKIP, 0], [EKCard.CAT_CARD, 1],
 		[EKCard.CAT_CARD, 1], [EKCard.DEFUSE, 0]]
@@ -5433,7 +5496,7 @@ func run_smoke() -> bool:
 	# Kitten: public reveal, hand hidden, dismiss -> private defuse.
 	engine.state.play_order = [0, 1]
 	engine.state.current_pos = 0
-	viewer_id = 0
+	_enter_private_view(0)
 	engine.state.draw_pile.push_front(
 		EKCard.new(960, EKCard.EXPLODING_KITTEN, 0))
 	apply_ui_action({"type": "draw_card", "player_id": 0})
@@ -5502,8 +5565,7 @@ func run_smoke() -> bool:
 		failures.append("v1.5 centre piles not enlarged")
 	var drawer := engine.acting_player_id()
 	_cover_mode = ""
-	viewer_id = drawer
-	_refresh()
+	_enter_private_view(drawer)
 	engine.state.draw_pile.push_front(EKCard.new(970, EKCard.SKIP, 0))
 	apply_ui_action({"type": "draw_card", "player_id": drawer})
 	if not _draw_reveal_active or _draw_reveal_for != drawer:
@@ -5514,14 +5576,12 @@ func run_smoke() -> bool:
 	if _draw_reveal_active:
 		failures.append("v1.5 draw reveal never finished")
 	if human_count() > 1 and engine.acting_player_id() != drawer:
-		# v1.10: straight to next player, banner, no window, and
-		# their hand hidden until their own thumb is down.
+		# v1.13 table: after the insert the phone returns to the
+		# public table; no window, nobody's hand visible.
 		if _cover_mode != "" or _cover_overlay.visible:
 			failures.append("v1.10 pass window after draw reveal")
-		if viewer_id != engine.acting_player_id():
-			failures.append("v1.10 next viewer wrong after draw")
-		if not _turn_banner.visible:
-			failures.append("v1.10 banner missing after draw reveal")
+		if not _table_panel.visible or viewer_id != -1:
+			failures.append("v1.13 phone not back on table after draw")
 		if _hand_box.visible:
 			failures.append("v1.10 next hand visible without thumb")
 	# Discard drop: pick up a playable card, release on discard pile.
@@ -5531,7 +5591,7 @@ func run_smoke() -> bool:
 	], 20261227, 400)
 	engine.state.play_order = [0, 1]
 	engine.state.current_pos = 0
-	viewer_id = 0
+	_enter_private_view(0)
 	engine.state.player_by_id(0).hand = [
 		EKCard.new(971, EKCard.ATTACK, 0),
 		EKCard.new(972, EKCard.DEFUSE, 0)]
@@ -5566,8 +5626,7 @@ func run_smoke() -> bool:
 	engine.state.play_order = [0, 1, 2]
 	engine.state.current_pos = 0
 	_cover_mode = ""
-	viewer_id = 0
-	_refresh()
+	_enter_private_view(0)
 	if not _peek_required():
 		failures.append("v1.7 peek not required in multi-human game")
 	if _hand_box.visible:
@@ -5592,7 +5651,7 @@ func run_smoke() -> bool:
 	# Defuse timer expiry: explode holding the Defuse, summary shows.
 	engine.state.play_order = [0, 1, 2]
 	engine.state.current_pos = 0
-	viewer_id = 0
+	_enter_private_view(0)
 	engine.state.player_by_id(0).hand = [
 		EKCard.new(980, EKCard.DEFUSE, 0),
 		EKCard.new(981, EKCard.SKIP, 0)]
@@ -5603,7 +5662,7 @@ func run_smoke() -> bool:
 	_kitten_overlay.visible = false
 	_begin_defuse_flow(0)
 	if _defuse_phase != "ready":
-		failures.append("v1.7 pass&play defuse not waiting for ready tap")
+		failures.append("v1.7 multi-human defuse not waiting for ready tap")
 	_start_defuse_timer(0)
 	_defuse_time_left = 0.01
 	await get_tree().create_timer(0.2).timeout
@@ -5639,14 +5698,13 @@ func run_smoke() -> bool:
 		engine.state.play_order = [0, 1, 2]
 		engine.state.current_pos = 0
 		_cover_mode = ""
-		viewer_id = 0
 		engine.state.player_by_id(0).hand = [
 			EKCard.new(990, EKCard.ATTACK, 0),
 			EKCard.new(991, EKCard.DEFUSE, 0)]
 		_hand_order[0] = [990, 991]
 		_sig_hand = ""
 		_sig_piles = ""
-		_refresh()
+		_enter_private_view(0)
 	setup_peek_game.call()
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -6024,6 +6082,114 @@ func run_smoke() -> bool:
 	engine.state.current_pos = 0
 	if engine.state.previous_player_id() != 2:
 		failures.append("v1.12 previous player wrap wrong")
+
+	# --- v1.13: single left-middle thumb zone, draw without thumb,
+	# draw insert into visible hand, table-only menu with bots.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var rects113 := _anchor_rects()
+	if rects113.size() != 1:
+		failures.append("v1.13 thumb zone is not single: %d" % rects113.size())
+	else:
+		var zr: Rect2 = rects113[0]
+		var vps := get_viewport_rect().size
+		if zr.position.x != 0.0 or zr.end.x > vps.x * 0.2:
+			failures.append("v1.13 thumb zone not on left edge: %s" % zr)
+		if absf(zr.get_center().y - vps.y * 0.5) > vps.y * 0.03:
+			failures.append("v1.13 thumb zone not vertically centred: %s" % zr)
+	_refresh()
+	if _anchor_right != null and _anchor_right.visible:
+		failures.append("v1.13 right thumb zone still visible")
+	if not _anchor_left.visible:
+		failures.append("v1.13 left thumb zone not visible")
+	# Right edge no longer opens the hand.
+	var right_pos := Vector2(get_viewport_rect().size.x - 30.0,
+		get_viewport_rect().size.y * 0.5)
+	touch.call(3, right_pos, true)
+	if _peek_open:
+		failures.append("v1.13 right edge still opens peek")
+	touch.call(3, right_pos, false)
+	# Draw WITHOUT thumb: first finger pulls the deck, hand closed.
+	if _peek_open or _hand_box.visible:
+		failures.append("v1.13 hand open before no-thumb draw test")
+	var pile113: int = engine.state.draw_pile.size()
+	var deck113 := _deck_global_rect().get_center()
+	touch.call(0, deck113, true)
+	# Emulated first touch drives mouse path: simulate that too.
+	var mb113 := InputEventMouseButton.new()
+	mb113.button_index = MOUSE_BUTTON_LEFT
+	mb113.pressed = true
+	mb113.global_position = deck113
+	_input(mb113)
+	if _deck_pull.is_empty():
+		failures.append("v1.13 deck press without thumb ignored")
+	var mm113 := InputEventMouseMotion.new()
+	mm113.global_position = deck113 + Vector2(0, DRAW_PULL_THRESHOLD + 50.0)
+	_input(mm113)
+	var mb113u := InputEventMouseButton.new()
+	mb113u.button_index = MOUSE_BUTTON_LEFT
+	mb113u.pressed = false
+	mb113u.global_position = deck113 + Vector2(0, DRAW_PULL_THRESHOLD + 50.0)
+	_input(mb113u)
+	touch.call(0, deck113 + Vector2(0, DRAW_PULL_THRESHOLD + 50.0), false)
+	await get_tree().create_timer(0.25).timeout
+	if engine.state.draw_pile.size() != pile113 - 1:
+		failures.append("v1.13 draw without thumb did not draw")
+	if bool(_last_draw_anim.get("hand_open", true)):
+		failures.append("v1.13 hidden-hand draw claimed hand open")
+	# Draw WITH thumb held: hand stays visible, card inserts into it.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	if not _peek_open or not _hand_box.visible:
+		failures.append("v1.13 thumb hold did not open hand")
+	var hand_before113: int = engine.state.player_by_id(0).hand_size()
+	engine.state.draw_pile.push_front(EKCard.new(1501, EKCard.SKIP, 0))
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	if not _peek_open:
+		failures.append("v1.13 draw closed the peek hand")
+	if not _hand_box.visible:
+		failures.append("v1.13 hand disappeared during draw insert")
+	if not bool(_last_draw_anim.get("hand_open", false)):
+		failures.append("v1.13 open-hand draw not recorded open")
+	if int(_last_draw_anim.get("card_id", -1)) != 1501:
+		failures.append("v1.13 draw insert card wrong")
+	var to113: Vector2 = _last_draw_anim.get("to", Vector2.INF)
+	if not _hand_box.get_global_rect().grow(40.0).has_point(to113):
+		failures.append("v1.13 insert does not end in fan slot: %s" % to113)
+	await get_tree().create_timer(0.3).timeout
+	if engine.state.player_by_id(0).hand_size() != hand_before113 + 1:
+		failures.append("v1.13 drawn card not in hand after insert")
+	if _draw_insert_cid != -1:
+		failures.append("v1.13 insert guard stuck")
+	touch.call(0, anchor_pos, false)
+	# Menu: no mode selector, bots selectable, seating keeps kinds.
+	_show_menu()
+	await get_tree().process_frame
+	if not _menu_panel.visible:
+		failures.append("v1.13 menu not shown")
+	_count_option.selected = 2 # 4 players
+	_slot_kinds = [0, 3, 1, 0, 2]
+	_rebuild_slots()
+	await get_tree().process_frame
+	for row in _slots_box.get_children():
+		var kind_btn := row.get_child(1) as OptionButton
+		if kind_btn == null or kind_btn.disabled:
+			failures.append("v1.13 seat kind selector disabled in menu")
+	_start_from_menu()
+	await get_tree().process_frame
+	if not _seating_panel.visible:
+		failures.append("v1.13 menu start did not go to seating")
+	if String(configs[1].get("kind", "")) != "ai" \
+			or String(configs[1].get("difficulty", "")) != "hard" \
+			or String(configs[2].get("difficulty", "")) != "easy" \
+			or String(configs[0].get("kind", "")) != "human":
+		failures.append("v1.13 table seating lost bot selection: %s"
+			% str(configs))
+	_seating_panel.visible = false
 
 	# --- v1.9 table stage: bar-only pending, coloured circles,
 	# 4s claim (real + bluff), 5s steal give / random on expiry.
