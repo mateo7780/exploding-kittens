@@ -252,3 +252,13 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.4.apk` (28,904,379 bytes), sha256
   8f8a3622bff77213a1a74d2afb6cb692371f852f8b3d1babccde1237d5f9648a.
   On-phone test still pending Hosein's report.
+
+## v1.6 — Kitten panel off-screen fix (2026-12-26)
+
+- Hosein's phone photo: kitten reveal panel cut off at the bottom,
+  «فهمیدم» button below the screen edge, game stuck. Cause: overlay
+  full-rect anchors kept stale offsets on tall (expand-aspect)
+  viewports. `_full_rect()` now resets anchors AND offsets for all
+  overlays and full-screen panels; kitten card slightly smaller.
+- Smoke test asserts kitten panel + button inside a 720x1600 tall
+  viewport and every overlay exactly covering it.

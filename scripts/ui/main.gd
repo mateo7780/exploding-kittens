@@ -506,7 +506,7 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 func _build_ui() -> void:
 	var bg := ColorRect.new()
 	bg.color = Color(0.08, 0.13, 0.10)
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(bg)
 	add_child(bg)
 	_build_menu()
 	_build_game()
@@ -553,6 +553,21 @@ func _build_ui() -> void:
 		o.visible = false
 
 
+func _full_rect(c: Control) -> void:
+	# Anchors AND offsets must both be reset: set_anchors_preset() alone
+	# keeps offsets, and on a tall phone (expand aspect, viewport taller
+	# than 720x1280) stale offsets pushed the kitten panel off the
+	# bottom of the screen with its button unreachable (v1.5 photo).
+	c.anchor_left = 0.0
+	c.anchor_top = 0.0
+	c.anchor_right = 1.0
+	c.anchor_bottom = 1.0
+	c.offset_left = 0.0
+	c.offset_top = 0.0
+	c.offset_right = 0.0
+	c.offset_bottom = 0.0
+
+
 func _make_overlay() -> Control:
 	var dim := ColorRect.new()
 	# Fan cards use z_index up to 200; overlays must always draw above them,
@@ -560,11 +575,11 @@ func _make_overlay() -> Control:
 	dim.z_index = 1000
 	dim.z_as_relative = false
 	dim.color = Color(0, 0, 0, 0.78)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dim)
+	_full_rect(dim)
 	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	dim.add_child(center)
+	_full_rect(center)
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel",
 		_panel_style(Color(0.16, 0.15, 0.24, 0.98)))
@@ -594,7 +609,7 @@ func _clear_box(box: Container) -> void:
 
 func _build_menu() -> void:
 	_menu_panel = ScrollContainer.new()
-	_menu_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(_menu_panel)
 	add_child(_menu_panel)
 	var margin := MarginContainer.new()
 	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -773,7 +788,7 @@ func _table_demo_configs() -> Array:
 
 func _build_game() -> void:
 	_game_panel = MarginContainer.new()
-	_game_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(_game_panel)
 	for side in ["left", "right"]:
 		_game_panel.add_theme_constant_override("margin_" + side, 18)
 	_game_panel.add_theme_constant_override("margin_top", 14)
@@ -867,14 +882,14 @@ func _build_game() -> void:
 
 func _build_seating_panel() -> void:
 	_seating_panel = Control.new()
-	_seating_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(_seating_panel)
 	add_child(_seating_panel)
 	_seating_panel.visible = false
 
 
 func _build_table_panel() -> void:
 	_table_panel = Control.new()
-	_table_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(_table_panel)
 	add_child(_table_panel)
 	_table_panel.visible = false
 
@@ -919,7 +934,7 @@ func _rebuild_seating() -> void:
 		child.queue_free()
 	var bg := ColorRect.new()
 	bg.color = Color(0.09, 0.14, 0.10)
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(bg)
 	_seating_panel.add_child(bg)
 	_seating_arrow = EKTurnArrow.new()
 	_seating_panel.add_child(_seating_arrow)
@@ -1069,7 +1084,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	root.size = Vector2(250, 150)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(panel)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_theme_stylebox_override("panel",
 		_panel_style(EKTableLayout.color_for(pid).darkened(0.45)))
@@ -1136,7 +1151,7 @@ func _rebuild_table() -> void:
 	_profile_widgets.clear()
 	var bg := ColorRect.new()
 	bg.color = Color(0.09, 0.14, 0.10)
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_full_rect(bg)
 	_table_panel.add_child(bg)
 	_table_arrow = EKTurnArrow.new()
 	_table_panel.add_child(_table_arrow)
@@ -2921,7 +2936,7 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	_kitten_box.add_child(_label("💥 گربهٔ انفجاری!", 38, true))
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	var cv := EKCardView.new(card, false, Vector2(190, 266))
+	var cv := EKCardView.new(card, false, Vector2(170, 238))
 	cv.disabled = true
 	cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(cv)
@@ -3551,6 +3566,32 @@ func run_smoke() -> bool:
 		failures.append("v1.4 kitten reveal leaves hand visible")
 	if _defuse_overlay.visible:
 		failures.append("v1.5 defuse panel overlaps kitten reveal")
+	# v1.6: tall-phone aspect (~20:9, expand) — kitten panel and its
+	# «فهمیدم» button must stay fully inside the viewport, and every
+	# overlay dim must exactly cover the viewport (stale anchor offsets
+	# pushed the panel off-screen on Hosein's phone).
+	get_tree().root.size = Vector2i(720, 1600)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var vp := get_viewport_rect()
+	var panel_rect: Rect2 = (_kitten_box.get_parent().get_parent()
+		as Control).get_global_rect()
+	if not vp.encloses(panel_rect):
+		failures.append("v1.6 kitten panel outside tall viewport: %s vs %s"
+			% [panel_rect, vp])
+	var ok_btn: Control = _kitten_box.get_child(
+		_kitten_box.get_child_count() - 1)
+	if not vp.encloses(ok_btn.get_global_rect()):
+		failures.append("v1.6 kitten button outside tall viewport: %s"
+			% ok_btn.get_global_rect())
+	for o in [_cover_overlay, _nope_overlay, _target_overlay,
+			_future_overlay, _defuse_overlay, _result_overlay,
+			_settings_overlay, _kitten_overlay]:
+		if (o as Control).get_global_rect() != vp:
+			failures.append("v1.6 overlay does not cover tall viewport: %s"
+				% (o as Control).get_global_rect())
+	get_tree().root.size = Vector2i(720, 1280)
+	await get_tree().process_frame
 	_kitten_reveal = {}
 	_kitten_overlay.visible = false
 	_sig_overlays = ""
