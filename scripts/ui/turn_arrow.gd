@@ -1,6 +1,6 @@
 class_name EKTurnArrow
 extends Control
-## v1.15 senior-design turn path (Hosein: «فلش ها زاغارت هست» /
+## v1.16 official-style bold chevrons between avatars; v1.15 path (Hosein: «فلش ها زاغارت هست» /
 ## «کلا فلش همه بازیکن ها رو به هم وصل کنه و شیک و مینیمالیست باشه»).
 ##
 ## One elegant closed path connects every seat around the table:
@@ -124,66 +124,56 @@ func _draw_arrowhead(tip: Vector2, tangent: Vector2, size: float,
 		col)
 
 
-func _draw_lit_curve(points: PackedVector2Array, tip: Vector2,
-		tangent: Vector2) -> void:
-	# Soft halo, then a crisp core. One travelling light dot.
-	draw_polyline(points, Color(chevron_color, 0.16), 11.0, true)
-	draw_polyline(points, Color(chevron_color, 0.92), 3.5, true)
-	var idx := clampi(int(_phase * float(points.size() - 1)),
-		0, points.size() - 1)
-	draw_circle(points[idx], 6.0, Color(1.0, 0.92, 0.70, 0.95))
-	_draw_arrowhead(tip, tangent, 26.0, Color(chevron_color, 0.98))
-
+func _draw_chevrons(mid: Vector2, tangent: Vector2, col: Color, scale := 1.0) -> void:
+	# Two bold official-style chevrons: thick strokes, dark outline.
+	var n := Vector2(-tangent.y, tangent.x)
+	var pulse := 1.0 + 0.06 * sin(_phase * TAU)
+	for k in 2:
+		var c := mid + tangent * (float(k) - 0.5) * 36.0 * scale
+		var tip := c + tangent * 22.0 * scale * pulse
+		var back := c - tangent * 16.0 * scale
+		var a1 := back + n * 27.0 * scale
+		var a2 := back - n * 27.0 * scale
+		draw_line(a1, tip, Color(0.25, 0.10, 0.03, 0.92), 22.0 * scale, true)
+		draw_line(tip, a2, Color(0.25, 0.10, 0.03, 0.92), 22.0 * scale, true)
+		draw_line(a1, tip, col, 13.0 * scale, true)
+		draw_line(tip, a2, col, 13.0 * scale, true)
 
 func _draw() -> void:
 	if path_points.size() >= 2:
 		var n := path_points.size()
-		# Hairline closed loop through every seat.
-		var loop := PackedVector2Array()
-		var steps := n * 28
-		for i in steps + 1:
-			loop.append(_path_point(float(i) / float(steps)))
-		draw_polyline(loop, Color(1.0, 0.97, 0.90, 0.16), 2.5, true)
-		for p in path_points:
-			draw_circle(p, 4.5, Color(1.0, 0.97, 0.90, 0.35))
-		# Lit live segment along the loop (short way in turn order:
-		# from hi_from forward to hi_to following path order).
-		if path_highlight_from >= 0 and path_highlight_to >= 0 \
-				and path_highlight_from != path_highlight_to:
-			var span := fposmod(float(path_highlight_to
-				- path_highlight_from), float(n))
-			if span < 0.5:
-				span = 1.0
-			var lit := PackedVector2Array()
-			var lsteps := 36
-			for i in lsteps + 1:
-				var t := (float(path_highlight_from)
-					+ span * float(i) / float(lsteps)) / float(n)
-				lit.append(_path_point(t))
-			var tip := path_points[path_highlight_to]
-			var before := _path_point(
-				(float(path_highlight_to) - 0.04) / float(n))
-			var tangent := (tip - before).normalized()
-			# Stop the stroke just short of the seat card.
-			lit[lit.size() - 1] = tip - tangent * 14.0
-			_draw_lit_curve(lit, tip - tangent * 8.0, tangent)
+		for i in n:
+			var a := path_points[i]
+			var b := path_points[(i + 1) % n]
+			if a.distance_to(b) < 70.0:
+				continue
+			var tangent := (b - a).normalized()
+			var mid := a.lerp(b, 0.5)
+			# Bow midpoint slightly outward from centroid.
+			var centroid := Vector2.ZERO
+			for p in path_points:
+				centroid += p
+			centroid /= float(n)
+			var out := (mid - centroid)
+			if out.length() > 1.0:
+				mid += out.normalized() * 18.0
+			var lit := i == path_highlight_from and (i + 1) % n == path_highlight_to
+			if lit:
+				draw_circle(mid, 34.0, Color(1, 0.78, 0.18, 0.22 + 0.08 * sin(_phase * TAU)))
+			_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16) if lit else Color(1,1,1,0.92), 1.15 if lit else 0.95)
 		return
 	if segment_mode:
 		if seg_from.distance_to(seg_to) < 40.0:
 			return
-		var points := PackedVector2Array()
-		var steps := 40
-		for i in steps + 1:
-			points.append(_seg_point(float(i) / float(steps)))
-		draw_circle(seg_from, 4.5, Color(1.0, 0.97, 0.90, 0.4))
-		_draw_lit_curve(points, seg_to, _seg_tangent(1.0))
+		var tangent := (seg_to - seg_from).normalized()
+		var mid := _seg_point(0.5)
+		draw_circle(mid, 34.0, Color(1, 0.78, 0.18, 0.22))
+		_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16), 1.1)
 		return
 	if radius < 30.0:
 		return
 	var total := sweep()
-	var points := PackedVector2Array()
-	var steps := 48
-	for i in steps + 1:
-		var a := angle_from + total * float(i) / float(steps)
-		points.append(centre + Vector2(cos(a), sin(a)) * radius)
-	draw_polyline(points, Color(chevron_color, 0.35), 3.0, true)
+	var mid_a := angle_from + total * 0.5
+	var mid := centre + Vector2(cos(mid_a), sin(mid_a)) * radius
+	var tangent := Vector2(-sin(mid_a), cos(mid_a)) * float(direction)
+	_draw_chevrons(mid, tangent, Color(1, 0.78, 0.16), 1.0)

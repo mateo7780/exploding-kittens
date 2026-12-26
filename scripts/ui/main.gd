@@ -94,20 +94,24 @@ var _kitten_overlay: Control
 var _kitten_box: VBoxContainer
 var _kitten_reveal: Dictionary = {} # {player_id, card} public reveal
 var _kitten_token := 0 # v1.14 auto-dismiss guard
+var _kitten_deadline_msec := 0 # v1.16 guaranteed overlay clear
+var _explosion_deadline_msec := 0
+var _fx: EKFXLayer
+var _overlay_layer: CanvasLayer
 # v1.11 (Hosein): centre piles slightly larger and exactly the same
 # size as a fan card (was 176x246, fan was ~214x300).
 const CARD_SIZE := Vector2(196, 274)
 const PILE_SIZE := CARD_SIZE
 # v1.15 senior-design palette: deep felt, warm cream type, one gold
 # accent, restrained red only for danger. Every surface uses these.
-const C_FELT := Color(0.055, 0.10, 0.075)
-const C_FELT_LIT := Color(0.13, 0.22, 0.16)
-const C_SURFACE := Color(0.10, 0.14, 0.12, 0.96)
-const C_SURFACE_2 := Color(0.14, 0.19, 0.16, 0.96)
+const C_FELT := Color(0.48, 0.25, 0.11)
+const C_FELT_LIT := Color(0.72, 0.42, 0.20)
+const C_SURFACE := Color(0.32, 0.16, 0.08, 0.96)
+const C_SURFACE_2 := Color(0.45, 0.22, 0.10, 0.96)
 const C_CREAM := Color(0.98, 0.95, 0.88)
 const C_MUTED := Color(0.98, 0.95, 0.88, 0.68)
 const C_GOLD := Color(0.96, 0.78, 0.36)
-const C_RED := Color(0.82, 0.24, 0.16)
+const C_RED := Color(0.92, 0.14, 0.14)
 const C_TEAL := Color(0.16, 0.62, 0.52)
 var _draw_anim_from := Vector2.INF # v1.11: where the pulled card was released
 var _last_draw_anim := {} # {from, to} of the last drawn-card flight (smoke)
@@ -564,6 +568,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
 			_show_explosion_summary()
+			_fx_at("explosion")
 	await get_tree().create_timer(0.45).timeout
 
 
@@ -734,8 +739,15 @@ func _label(text: String, size := 24, bold := false,
 	# collapses to minimum width and stacks letters vertically.
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if text.length() > 60 \
 		else TextServer.AUTOWRAP_OFF
+	if l.autowrap_mode != TextServer.AUTOWRAP_OFF:
+		# Zero-width autowrap labels report enormous min heights and
+		# push panels/buttons off-screen (v1.16 root-cause fix).
+		l.custom_minimum_size = Vector2(540, 0)
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", C_CREAM)
+	l.add_theme_color_override("font_shadow_color", Color(0.22, 0.09, 0.03, 0.85))
+	l.add_theme_constant_override("shadow_offset_x", 2)
+	l.add_theme_constant_override("shadow_offset_y", 2)
 	if bold and _font_bold != null:
 		l.add_theme_font_override("font", _font_bold)
 	return l
@@ -753,9 +765,9 @@ func _big_button(text: String, color := C_RED) -> Button:
 		sb.bg_color = color if state != "disabled" else Color(0.3, 0.3, 0.35)
 		if state == "pressed":
 			sb.bg_color = color.darkened(0.25)
-		sb.set_corner_radius_all(20)
-		sb.set_border_width_all(1)
-		sb.border_color = Color(1, 1, 1, 0.16)
+		sb.set_corner_radius_all(24)
+		sb.set_border_width_all(3)
+		sb.border_color = Color(1, 1, 1, 0.92)
 		sb.shadow_color = Color(0, 0, 0, 0.35)
 		sb.shadow_size = 6
 		sb.shadow_offset = Vector2(0, 3)
@@ -778,23 +790,9 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 # ---------------------------------------------------------------- build UI
 
 func _build_ui() -> void:
-	# v1.7 visual uplift: warm wooden-table feel — radial light pool in
-	# the centre fading to dark edges (original-game inspired, own art).
-	var bg := TextureRect.new()
-	var grad := Gradient.new()
-	grad.set_color(0, C_FELT_LIT)
-	grad.set_color(1, C_FELT)
-	var gtex := GradientTexture2D.new()
-	gtex.gradient = grad
-	gtex.fill = GradientTexture2D.FILL_RADIAL
-	gtex.fill_from = Vector2(0.5, 0.42)
-	gtex.fill_to = Vector2(1.05, 0.42)
-	gtex.width = 720
-	gtex.height = 1280
-	bg.texture = gtex
-	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg.stretch_mode = TextureRect.STRETCH_SCALE
-	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# v1.16 official-style warm wooden party table.
+	var bg := EKPartyBackground.new()
+	bg.name = "party_background"
 	_full_rect(bg)
 	add_child(bg)
 	_build_menu()
@@ -844,6 +842,9 @@ func _build_ui() -> void:
 	for o in [_cover_overlay, _nope_overlay, _target_overlay, _future_overlay,
 			_defuse_overlay, _result_overlay, _settings_overlay]:
 		o.visible = false
+	_fx = EKFXLayer.new()
+	_fx.name = "fx_layer"
+	add_child(_fx)
 	_build_v17_nodes()
 
 
@@ -1007,12 +1008,24 @@ func _make_overlay() -> Control:
 	# otherwise a privacy/pass cover leaks the hand it is meant to hide.
 	dim.z_index = 1000
 	dim.z_as_relative = false
-	dim.color = Color(0.02, 0.04, 0.03, 0.82)
-	add_child(dim)
+	dim.color = Color(0.16, 0.06, 0.02, 0.72)
+	# v1.16: overlays live in a CanvasLayer anchored to the real
+	# viewport, never to a root whose min-height can exceed it
+	# (that centred panels below the screen on Hosein's phone).
+	if _overlay_layer == null:
+		_overlay_layer = CanvasLayer.new()
+		_overlay_layer.layer = 20
+		add_child(_overlay_layer)
+	_overlay_layer.add_child(dim)
 	_full_rect(dim)
 	var center := CenterContainer.new()
 	dim.add_child(center)
 	_full_rect(center)
+	# v1.16 safe area: result/explosion panel can never clip bottom.
+	center.offset_left = 28
+	center.offset_right = -28
+	center.offset_top = 42
+	center.offset_bottom = -72
 	var panel := PanelContainer.new()
 	var psb := _panel_style(C_SURFACE)
 	psb.set_border_width_all(1)
@@ -1029,10 +1042,29 @@ func _make_overlay() -> Control:
 	panel.add_child(margin)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 14)
-	box.custom_minimum_size = Vector2(560, 0)
+	box.custom_minimum_size = Vector2(520, 0)
 	margin.add_child(box)
 	return dim
 
+
+func _ensure_overlay_panel(overlay: Control) -> void:
+	# v1.16: stale offsets/layout can push a panel below a tall
+	# viewport (Hosein photo). Re-anchor dim+centre every show and
+	# force the panel back inside the safe area.
+	if overlay == null or not is_instance_valid(overlay):
+		return
+	_full_rect(overlay)
+	var center := overlay.get_child(0) as Control
+	_full_rect(center)
+	center.offset_left = 28
+	center.offset_right = -28
+	center.offset_top = 42
+	center.offset_bottom = -72
+	var panel := center.get_child(0) as Control
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	center.queue_sort()
+	panel.queue_sort()
 
 func _overlay_box(overlay: Control) -> VBoxContainer:
 	return overlay.get_child(0).get_child(0).get_child(0).get_child(0)
@@ -1060,6 +1092,12 @@ func _build_menu() -> void:
 	box.add_child(_label("🐱💥", 72))
 	box.add_child(_label("Exploding Cats", 54, true))
 	box.add_child(_label("گربه‌های انفجاری — بازی کارتی آفلاین", 28, true))
+	var avatar_strip := HBoxContainer.new()
+	avatar_strip.alignment = BoxContainer.ALIGNMENT_CENTER
+	avatar_strip.add_theme_constant_override("separation", 8)
+	for ci in 5:
+		avatar_strip.add_child(EKCatAvatar.new(ci, Vector2(104, 104)))
+	box.add_child(avatar_strip)
 	box.add_child(_label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", 22))
 
 	var count_row := HBoxContainer.new()
@@ -1237,13 +1275,13 @@ func _build_game() -> void:
 	# One-line last-event strip (was a big log box eating the table).
 	_log_label = _label("", 19, false, HORIZONTAL_ALIGNMENT_CENTER)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_log_label.custom_minimum_size = Vector2(0, 30)
+	_log_label.custom_minimum_size = Vector2(0, 24)
 	box.add_child(_log_label)
 
 	_hand_title = _label("", 22, true)
 	box.add_child(_hand_title)
 	_hand_box = Control.new()
-	_hand_box.custom_minimum_size = Vector2(0, 300)
+	_hand_box.custom_minimum_size = Vector2(0, 200)
 	_hand_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_hand_box.clip_contents = false
 	_hand_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1252,7 +1290,7 @@ func _build_game() -> void:
 
 	_desc_label = _label("", 20, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_desc_label.custom_minimum_size = Vector2(0, 46)
+	_desc_label.custom_minimum_size = Vector2(0, 34)
 	box.add_child(_desc_label)
 
 	var actions := HBoxContainer.new()
@@ -1318,9 +1356,9 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	discard.position = Vector2(pile_size.x + 26.0, 40)
 	discard.modulate = Color(0.4, 0.45, 0.42, 0.55)
 	root.add_child(discard)
-	var gauge := EKKittenGauge.new(Vector2(104, 104))
+	var gauge := EKKittenGauge.new(Vector2(150, 132))
 	gauge.name = "gauge"
-	gauge.position = Vector2(pile_size.x - 39.0, -18)
+	gauge.position = Vector2(pile_size.x - 62.0, -58)
 	gauge.z_index = 5
 	root.add_child(gauge)
 	var deck_cap := _label("", 18, true)
@@ -1428,10 +1466,8 @@ func _rebuild_seating() -> void:
 	for child in _seating_panel.get_children():
 		_seating_panel.remove_child(child)
 		child.queue_free()
-	var bg := ColorRect.new()
-	bg.color = C_FELT
-	_full_rect(bg)
-	_seating_panel.add_child(bg)
+	# v1.16: party wood background shows through.
+	pass
 	_seating_arrow = EKTurnArrow.new()
 	_seating_panel.add_child(_seating_arrow)
 	# v1.15 minimal: no title/hint block fighting the top seat;
@@ -1478,7 +1514,7 @@ func _rebuild_seating() -> void:
 		view_size = Vector2(720, 1280)
 	for pid in configs.size():
 		var card := _make_profile_card(pid, EKTableLayout.seat_of(seat_order, pid), false)
-		_place_seat_card(card, pid, view_size, Vector2(250, 150))
+		_place_seat_card(card, pid, view_size, Vector2(252, 210))
 		card.gui_input.connect(_on_seat_card_input.bind(pid, card, false))
 		_seating_panel.add_child(card)
 	_update_seating_preview()
@@ -1597,50 +1633,61 @@ func _on_seat_tapped(seat_idx: int) -> void:
 ## Returns a Control of the given size, centred on its position, rotated
 ## toward the seat. Meta: "panel", "info" (Label), "nope" (Button).
 func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
+	# v1.16 official style: name above a large funny circular cat
+	# avatar, red card-count ribbon below, red NOPE pill.
 	var root := Control.new()
-	root.custom_minimum_size = Vector2(250, 150)
-	root.size = Vector2(250, 150)
+	root.custom_minimum_size = Vector2(252, 210)
+	root.size = Vector2(252, 210)
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	var panel := PanelContainer.new()
 	_full_rect(panel)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var psb := _panel_style(C_SURFACE)
-	psb.set_border_width_all(2)
-	psb.border_color = Color(EKTableLayout.color_for(pid), 0.85)
-	psb.shadow_color = Color(0, 0, 0, 0.45)
-	psb.shadow_size = 10
+	var psb := StyleBoxFlat.new()
+	psb.bg_color = Color(0, 0, 0, 0)
+	psb.set_corner_radius_all(28)
 	panel.add_theme_stylebox_override("panel", psb)
 	root.add_child(panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 0)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
 	var is_bot := String(configs[pid].get("kind", "human")) != "human"
-	var name_label := _label("%s %s%s" % [EKTableLayout.avatar_for(pid),
-		String(configs[pid].get("name", "بازیکن")),
-		" 🤖" if is_bot else ""], 27, true)
+	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 27, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
-	var info := _label("", 20)
+	var avatar := EKCatAvatar.new(pid % 5, Vector2(112, 112))
+	avatar.name = "avatar"
+	avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	avatar.set_state(pid % 5, EKTableLayout.color_for(pid), false)
+	box.add_child(avatar)
+	var info := _label("", 21, true)
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(info)
+	# Red ribbon look via label background is not available; the
+	# ribbon is drawn by a PanelContainer behind the count text.
+	var ribbon := PanelContainer.new()
+	ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var rsb := StyleBoxFlat.new()
+	rsb.bg_color = Color(0.92, 0.14, 0.14)
+	rsb.set_corner_radius_all(10)
+	rsb.set_border_width_all(2)
+	rsb.border_color = Color(1, 1, 1, 0.9)
+	rsb.content_margin_left = 18
+	rsb.content_margin_right = 18
+	rsb.content_margin_top = 2
+	rsb.content_margin_bottom = 2
+	ribbon.add_theme_stylebox_override("panel", rsb)
+	ribbon.add_child(info)
+	box.add_child(ribbon)
 	if in_game:
-		# v1.9: per-player coloured circle identifies who pressed.
-		# Always looks active, whoever holds a Nope: check is secret.
-		var nope := _big_button("🚫", EKTableLayout.color_for(pid))
-		nope.custom_minimum_size = Vector2(64, 64)
-		nope.add_theme_font_size_override("font_size", 30)
-		for state_name in ["normal", "hover", "pressed", "focus"]:
-			var csb := StyleBoxFlat.new()
-			csb.bg_color = EKTableLayout.color_for(pid).darkened(
-				0.18 if state_name == "pressed" else 0.0)
-			csb.set_corner_radius_all(32)
-			csb.set_border_width_all(4)
-			csb.border_color = Color(1, 1, 1, 0.85)
-			nope.add_theme_stylebox_override(state_name, csb)
-		# In edit-layout mode it must not swallow the drag.
-		nope.mouse_filter = Control.MOUSE_FILTER_IGNORE if _edit_layout \
-			else Control.MOUSE_FILTER_STOP
+		var nope := _big_button("🚫 نه!", Color(0.92, 0.10, 0.16))
+		nope.custom_minimum_size = Vector2(132, 52)
+		nope.add_theme_font_size_override("font_size", 26)
+		for state_name in ["normal", "hover", "pressed", "disabled"]:
+			var nsb := nope.get_theme_stylebox(state_name).duplicate() as StyleBoxFlat
+			nsb.set_corner_radius_all(32)
+			nope.add_theme_stylebox_override(state_name, nsb)
+		nope.mouse_filter = Control.MOUSE_FILTER_IGNORE if _edit_layout else Control.MOUSE_FILTER_STOP
 		nope.pressed.connect(func() -> void: press_nope_button(pid))
 		var centre_row := CenterContainer.new()
 		centre_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1648,19 +1695,14 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 		box.add_child(centre_row)
 		root.set_meta("nope", nope)
 	else:
-		info.text = "🤖 ربات %s · ✋ بکش و جابه‌جا کن" % \
-			{"easy": "آسان", "medium": "متوسط", "hard": "سخت"}.get(
-				String(configs[pid].get("difficulty", "medium")), "") \
-			if is_bot else "✋ بکش و جابه‌جا کن"
+		info.text = "✋ بکش"
 	root.set_meta("panel", panel)
 	root.set_meta("info", info)
 	root.set_meta("name_label", name_label)
-	# v1.8: lets the multitouch router drag this card with a second
-	# finger (gui_input only ever sees the emulated-mouse finger).
+	root.set_meta("avatar", avatar)
 	root.set_meta("seat_pid", pid)
 	root.set_meta("seat_in_game", in_game)
 	return root
-
 
 func _place_seat_card(card: Control, pid: int,
 		view_size: Vector2, card_size: Vector2) -> void:
@@ -1691,10 +1733,8 @@ func _rebuild_table() -> void:
 		_table_panel.remove_child(child)
 		child.queue_free()
 	_profile_widgets.clear()
-	var bg := ColorRect.new()
-	bg.color = C_FELT
-	_full_rect(bg)
-	_table_panel.add_child(bg)
+	# v1.16: party wood background shows through.
+	pass
 	_table_arrow = EKTurnArrow.new()
 	_table_panel.add_child(_table_arrow)
 	var view_size := get_viewport_rect().size
@@ -1772,13 +1812,14 @@ func _rebuild_table() -> void:
 	for pid in configs.size():
 		var card := _make_profile_card(pid,
 			EKTableLayout.seat_of(seat_order, pid), true)
-		_place_seat_card(card, pid, view_size, Vector2(252, 176))
+		_place_seat_card(card, pid, view_size, Vector2(252, 210))
 		card.gui_input.connect(_on_seat_card_input.bind(pid, card, true))
 		_table_panel.add_child(card)
 		_profile_widgets[pid] = {"root": card,
 			"panel": card.get_meta("panel"), "info": card.get_meta("info"),
 			"nope": card.get_meta("nope"),
-			"name_label": card.get_meta("name_label")}
+			"name_label": card.get_meta("name_label"),
+			"avatar": card.get_meta("avatar")}
 	_refresh_table()
 
 
@@ -1792,7 +1833,7 @@ func _refresh_table() -> void:
 		var w: Dictionary = _profile_widgets[pid]
 		var player := st.player_by_id(pid)
 		var lines: Array[String] = []
-		lines.append("🃏 %s کارت" % fa_num(player.hand_size()))
+		lines.append("🃏 %s" % fa_num(player.hand_size()))
 		if not player.is_alive:
 			lines.append("💀 حذف شده")
 		elif pid == current and st.phase == EKGameState.PHASE_PLAY \
@@ -1805,20 +1846,20 @@ func _refresh_table() -> void:
 			(w["root"] as Control).modulate = Color(0.55, 0.55, 0.58)
 		else:
 			(w["root"] as Control).modulate = Color.WHITE
-		var sb := _panel_style(color)
-		sb.set_border_width_all(2)
-		sb.border_color = Color(EKTableLayout.color_for(pid), 0.85)
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0, 0, 0, 0)
+		sb.set_corner_radius_all(28)
+		sb.set_border_width_all(0)
+		if w.has("avatar") and is_instance_valid(w["avatar"]):
+			(w["avatar"] as EKCatAvatar).set_state(pid % 5, C_GOLD if pid == current and player.is_alive else EKTableLayout.color_for(pid), pid == current and player.is_alive and st.phase == EKGameState.PHASE_PLAY, not player.is_alive)
 		if pid == _steal_pid and player.is_alive:
 			sb.set_border_width_all(8)
 			sb.border_color = Color(1.0, 0.35, 0.25)
-			sb.shadow_color = Color(1.0, 0.35, 0.25, 0.7)
-			sb.shadow_size = 16
+			sb.shadow_size = 0
 		elif pid == current and player.is_alive \
 				and st.phase == EKGameState.PHASE_PLAY:
-			sb.set_border_width_all(7)
-			sb.border_color = C_GOLD
-			sb.shadow_color = Color(C_GOLD, 0.55)
-			sb.shadow_size = 12
+			# Avatar gold ring + chevrons mark the turn; no box.
+			pass
 		elif pid == nxt and player.is_alive:
 			sb.set_border_width_all(4)
 			sb.border_color = Color(0.55, 0.85, 1.0)
@@ -2404,6 +2445,14 @@ func _update_peek_nodes() -> void:
 
 
 ## Public kitten-chance: kittens left in deck / deck size (gauge).
+func _fx_at(kind: String, pos := Vector2.INF) -> void:
+	if _fx == null:
+		return
+	var at := pos
+	if at == Vector2.INF:
+		at = get_viewport_rect().size * Vector2(0.5, 0.42)
+	_fx.burst(at, kind)
+
 func _kitten_chance() -> Dictionary:
 	if engine == null:
 		return {"kittens": 0, "deck": 0, "percent": 0}
@@ -2578,16 +2627,23 @@ func _show_explosion_summary() -> void:
 	_explosion_box.add_child(_label("💥💥💥", 64))
 	_explosion_box.add_child(_label("%s منفجر شد!" % player_label(pid),
 		42, true))
-	_explosion_box.add_child(_label(
+	var summary_label := _label(
 		"آنچه مانده:\n🙋 %s بازیکن   🃏 %s کارت در دسته\n🐱💥 %s گربهٔ انفجاری   🎲 شانس گربه ٪%s"
 		% [fa_num(engine.state.alive_count()), fa_num(int(chance["deck"])),
 			fa_num(int(chance["kittens"])), fa_num(int(chance["percent"]))],
-		26, true))
+		26, true)
+	# v1.16 root cause: autowrap at zero width gave this label a
+	# multi-thousand-pixel min height, pushing the panel off-screen.
+	summary_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	summary_label.custom_minimum_size = Vector2(520, 0)
+	_explosion_box.add_child(summary_label)
 	var cont := _big_button("ادامه 👆", C_RED)
 	cont.custom_minimum_size = Vector2(0, 84)
 	cont.pressed.connect(func() -> void: _finish_explosion_summary())
 	_explosion_box.add_child(cont)
 	_explosion_time_left = EXPLOSION_SUMMARY_SEC
+	_explosion_deadline_msec = Time.get_ticks_msec() + int((EXPLOSION_SUMMARY_SEC + 0.8) * 1000.0)
+	_ensure_overlay_panel(_explosion_overlay)
 	_explosion_overlay.visible = true
 	_refresh()
 
@@ -2595,6 +2651,7 @@ func _show_explosion_summary() -> void:
 func _finish_explosion_summary() -> void:
 	_pending_explosion = {}
 	_explosion_time_left = 0.0
+	_explosion_deadline_msec = 0
 	_explosion_overlay.visible = false
 	_sig_overlays = ""
 	_refresh()
@@ -2615,6 +2672,27 @@ func _show_turn_banner(pid: int) -> void:
 
 
 func _process(delta: float) -> void:
+	# v1.16 watchdog: dim overlays can NEVER stick (Hosein photo:
+	# dimmed table + clipped panel after kitten). Guaranteed clear.
+	if _kitten_overlay != null and _kitten_overlay.visible and _kitten_deadline_msec > 0 and Time.get_ticks_msec() > _kitten_deadline_msec:
+		_kitten_token += 1
+		_kitten_reveal = {}
+		_kitten_overlay.visible = false
+		_kitten_deadline_msec = 0
+		_sig_overlays = ""
+		_refresh()
+		_drive()
+	if _explosion_overlay != null and _explosion_overlay.visible and _explosion_deadline_msec > 0 and Time.get_ticks_msec() > _explosion_deadline_msec:
+		_finish_explosion_summary()
+	# v1.16 screen shake (explosion/kitten), restored as it decays.
+	var shake := Vector2.ZERO
+	if _fx != null and _fx.shake_amount > 0.1:
+		shake = Vector2(randf_range(-_fx.shake_amount, _fx.shake_amount), randf_range(-_fx.shake_amount, _fx.shake_amount) * 0.7)
+	var vp_size := get_viewport_rect().size
+	for panel in [_game_panel, _table_panel, _seating_panel, _menu_panel]:
+		if panel != null and is_instance_valid(panel):
+			panel.position = shake if panel != _menu_panel else Vector2.ZERO
+			panel.size = vp_size
 	# v1.14: the game arrow is a root child; never let it linger
 	# over the table stage as a duplicate arrow.
 	if _game_arrow != null and not _game_panel.visible:
@@ -3148,10 +3226,34 @@ func _refresh_players(view: Dictionary) -> void:
 		for pv in view["players"]:
 			var panel := PanelContainer.new()
 			panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var label := _label("", 19)
-			panel.add_child(label)
+			var vb := VBoxContainer.new()
+			vb.add_theme_constant_override("separation", 0)
+			vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var name_l := _label("", 20, true)
+			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			vb.add_child(name_l)
+			var avatar := EKCatAvatar.new(int(pv["id"]) % 5, Vector2(60, 60))
+			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			vb.add_child(avatar)
+			var label := _label("", 19, true)
+			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var ribbon := PanelContainer.new()
+			ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var rsb := StyleBoxFlat.new()
+			rsb.bg_color = Color(0.92, 0.14, 0.14)
+			rsb.set_corner_radius_all(9)
+			rsb.set_border_width_all(2)
+			rsb.border_color = Color(1,1,1,0.9)
+			rsb.content_margin_left = 14
+			rsb.content_margin_right = 14
+			ribbon.add_theme_stylebox_override("panel", rsb)
+			ribbon.add_child(label)
+			vb.add_child(ribbon)
+			panel.add_child(vb)
 			_players_row.add_child(panel)
 			_player_widgets.append({"panel": panel, "label": label,
+				"name_label": name_l, "avatar": avatar,
 				"text": "", "color": Color.TRANSPARENT})
 	for i in view["players"].size():
 		var pv: Dictionary = view["players"][i]
@@ -3161,12 +3263,7 @@ func _refresh_players(view: Dictionary) -> void:
 		var color := C_SURFACE_2 if is_current else C_SURFACE
 		if not bool(pv["is_alive"]):
 			color = Color(0.10, 0.10, 0.11, 0.96)
-		var avatar := "🙋" if is_human(pid) else "🤖"
-		if not bool(pv["is_alive"]):
-			avatar = "💀"
-		# No repeated turn text: the animated arrow + highlight say it.
-		var text := "%s %s\n🃏 %s کارت" % [avatar, player_label(pid),
-			fa_num(int(pv["hand_size"]))]
+		var text := "🃏 %s" % fa_num(int(pv["hand_size"]))
 		if is_current and engine.owed_turns() > 1:
 			text += "  ⚔️×%s" % fa_num(engine.owed_turns())
 		if not bool(pv["is_alive"]):
@@ -3175,16 +3272,15 @@ func _refresh_players(view: Dictionary) -> void:
 		if w["text"] != text:
 			w["text"] = text
 			(w["label"] as Label).text = text
+			(w["name_label"] as Label).text = player_label(pid)
+			(w["avatar"] as EKCatAvatar).set_state(pid % 5, C_GOLD if is_current else EKTableLayout.color_for(pid), is_current, not bool(pv["is_alive"]))
 		if w["color"] != color:
 			w["color"] = color
-			var sb := _panel_style(color)
-			sb.set_border_width_all(2)
-			sb.border_color = Color(EKTableLayout.color_for(pid), 0.7)
-			if is_current:
-				sb.set_border_width_all(3)
-				sb.border_color = C_GOLD
-				sb.shadow_color = Color(C_GOLD, 0.5)
-				sb.shadow_size = 10
+			var sb := StyleBoxFlat.new()
+			sb.bg_color = Color(0, 0, 0, 0)
+			sb.set_corner_radius_all(24)
+			sb.set_border_width_all(0)
+			# Gold avatar ring marks current; no yellow box/shadow.
 			(w["panel"] as PanelContainer).add_theme_stylebox_override(
 				"panel", sb)
 	_update_game_arrow()
@@ -3266,7 +3362,7 @@ func _refresh_piles(view: Dictionary) -> void:
 		var discard_col := VBoxContainer.new()
 		discard_col.add_theme_constant_override("separation", 4)
 		var info_label := _label("", 21, true)
-		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
+		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 28)
 		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		discard_col.add_child(info_label)
 		discard_view.disabled = true
@@ -3283,10 +3379,10 @@ func _refresh_piles(view: Dictionary) -> void:
 		# piles (centred on the pair via a negative-offset holder
 		# in the deck column); no bar, no sentence.
 		var gauge_holder := Control.new()
-		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
+		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 28)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var gauge := EKKittenGauge.new(Vector2(104, 104))
-		gauge.position = Vector2(PILE_SIZE.x - 43.0, -34)
+		var gauge := EKKittenGauge.new(Vector2(150, 132))
+		gauge.position = Vector2(PILE_SIZE.x - 62.0, -58)
 		gauge.z_index = 5
 		gauge_holder.add_child(gauge)
 		draw_col.add_child(gauge_holder)
@@ -4965,7 +5061,10 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 		text += "\n🧯 خنثی می‌کند…" if has_defuse \
 			else "\n💀 خنثی نداشت و منفجر شد!"
 	_kitten_box.add_child(_label(text, 24, true))
+	_ensure_overlay_panel(_kitten_overlay)
 	_kitten_overlay.visible = true
+	_fx_at("kitten")
+	_kitten_deadline_msec = Time.get_ticks_msec() + 2400
 	if has_defuse:
 		_begin_defuse_flow(pid) # timer running NOW, reveal on top
 	# Reveal dismisses itself; no tap needed.
@@ -5061,6 +5160,8 @@ func _refresh_overlays(view: Dictionary) -> void:
 			% player_label(acting)
 	_result_overlay.visible = engine.state.phase == EKGameState.PHASE_GAME_OVER \
 		and _pending_explosion.is_empty()
+	if _result_overlay.visible:
+		_ensure_overlay_panel(_result_overlay)
 	if _result_overlay.visible and rebuild:
 		_build_result()
 
@@ -5312,6 +5413,17 @@ func _drain_events_to_log() -> void:
 	if engine == null:
 		return
 	for event in engine.drain_events():
+		match String(event.get("type", "")):
+			"eliminated":
+				_fx_at("explosion")
+			"defused":
+				_fx_at("defuse", _discard_global_rect().get_center() if _game_panel.visible else Vector2.INF)
+			"nope_played":
+				_fx_at("nope", _discard_global_rect().get_center() if _game_panel.visible else Vector2.INF)
+			"card_played":
+				_fx_at("play", _discard_global_rect().get_center() if _game_panel.visible else Vector2.INF)
+			"card_drawn":
+				_fx_at("draw", _deck_global_rect().get_center() if _game_panel.visible else Vector2.INF)
 		if String(event.get("type", "")) == "eliminated":
 			# v1.7: 5s explosion summary after any elimination.
 			_pending_explosion = {"player_id":
@@ -5782,7 +5894,7 @@ func run_smoke() -> bool:
 	if int(chance["kittens"]) != 2 or int(chance["percent"]) <= 0:
 		failures.append("v1.7 kitten gauge wrong: %s" % str(chance))
 	if _play_button.get_global_rect().end.y > vp_now.y - 40.0:
-		failures.append("v1.7 play button hugs bottom edge")
+		failures.append("v1.7 play button hugs bottom edge %s vp %s panel %s" % [_play_button.get_global_rect(), vp_now, _game_panel.position])
 	# Defuse timer expiry: explode holding the Defuse, summary shows.
 	engine.state.play_order = [0, 1, 2]
 	engine.state.current_pos = 0
@@ -6514,6 +6626,47 @@ func run_smoke() -> bool:
 		if _defuse_phase != "position":
 			failures.append("v1.15 defuse drop on discard failed")
 	fast_mode = true
+	# --- v1.16 official style + overlay watchdog.
+	if get_node_or_null("party_background") == null:
+		failures.append("v1.16 party wood background missing")
+	_show_seating([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+		{"kind": "ai", "difficulty": "medium", "name": "ج"},
+	])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var avatar_count116 := 0
+	for node in _seating_panel.get_children():
+		if node.has_meta("avatar"):
+			avatar_count116 += 1
+	if avatar_count116 != 3:
+		failures.append("v1.16 cat avatars missing in seating: %d" % avatar_count116)
+	if _seating_arrow == null or _seating_arrow.path_points.size() != 3:
+		failures.append("v1.16 chevron seats missing")
+	# Watchdog: stuck kitten dim must clear by deadline.
+	_kitten_reveal = {"player_id": 0, "card": {}}
+	_kitten_overlay.visible = true
+	_kitten_deadline_msec = Time.get_ticks_msec() - 1
+	_process(0.016)
+	if _kitten_overlay.visible or not _kitten_reveal.is_empty():
+		failures.append("v1.16 kitten overlay watchdog did not clear")
+	# Explosion panel inside viewport.
+	_pending_explosion = {"player_id": 0}
+	_show_explosion_summary()
+	await get_tree().create_timer(0.25).timeout
+	var epanel116: Control = _explosion_overlay.get_child(0).get_child(0)
+	var erect116 := epanel116.get_global_rect()
+	var vp116 := get_viewport_rect().size
+	if erect116.position.y < 0.0 or erect116.position.y + erect116.size.y > vp116.y - 40.0:
+		failures.append("v1.16 explosion panel clipped: %s vp %s overlay %s center %s root %s" % [erect116, vp116, _explosion_overlay.get_global_rect(), (_explosion_overlay.get_child(0) as Control).get_global_rect(), get_global_rect()])
+	_explosion_deadline_msec = Time.get_ticks_msec() - 1
+	_process(0.016)
+	if _explosion_overlay.visible:
+		failures.append("v1.16 explosion watchdog did not clear")
+	_fx_at("explosion")
+	if _fx == null or _fx.active_count() < 1:
+		failures.append("v1.16 FX layer inactive")
 	# Second finger taps a real button (sound toggle in settings).
 	_open_settings()
 	await get_tree().process_frame
