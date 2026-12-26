@@ -93,6 +93,7 @@ var _pull_card: EKCardView # separated top card following the finger
 var _kitten_overlay: Control
 var _kitten_box: VBoxContainer
 var _kitten_reveal: Dictionary = {} # {player_id, card} public reveal
+var _kitten_token := 0 # v1.14 auto-dismiss guard
 # v1.11 (Hosein): centre piles slightly larger and exactly the same
 # size as a fan card (was 176x246, fan was ~214x300).
 const CARD_SIZE := Vector2(196, 274)
@@ -408,8 +409,10 @@ func _setup_screenshot_state(state_name: String) -> void:
 			engine.state.draw_pile.push_front(
 				EKCard.new(950, EKCard.EXPLODING_KITTEN, 0))
 			apply_ui_action({"type": "draw_card", "player_id": 0})
+			_kitten_token += 1
 			_kitten_reveal = {}
 			_kitten_overlay.visible = false
+			_defuse_phase = ""
 			_start_defuse_timer(0)
 			_defuse_time_left = 4.2
 		"largehand":
@@ -1096,7 +1099,7 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و فلش چرخان جهت نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
 🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش وسط صفحه تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
 👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار رنگی سمت چپ وسط صفحه را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
-💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! در بازی چندانسانی تایمر از لحظهٔ «آماده‌ام» شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
+💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی وسط صفحه؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! تایمر بلافاصله شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
 🎲 کنار دسته «شانس گربه» همیشه معلوم است و بعد از هر انفجار خلاصهٔ آنچه مانده ۵ ثانیه نشان داده می‌شود.
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
@@ -1834,6 +1837,8 @@ func _return_to_table() -> void:
 	viewer_id = -1
 	selected_ids.clear()
 	_game_panel.visible = false
+	if _game_arrow != null:
+		_game_arrow.visible = false # v1.14: no duplicate arrow
 	_table_panel.visible = true
 	_rebuild_table()
 
@@ -2244,8 +2249,8 @@ func _update_peek_nodes() -> void:
 			if eye != null:
 				eye.text = "👁\n%s\nنگه دار" % player_label(viewer_id)
 	var held_id := _held_drag_card_id()
-	_peek_prompt.visible = required and not _peek_open and held_id < 0
-	if _peek_prompt.visible:
+	_peek_prompt.visible = false # v1.14: no big guide panel
+	if false and _peek_prompt.visible:
 		var sb2 := _panel_style(EKTableLayout.color_for(viewer_id)
 			.darkened(0.45))
 		sb2.set_border_width_all(5)
@@ -2292,10 +2297,10 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	var token := _suspense_token
 	# v1.13: peek stays as the thumb left it — the hand must not
 	# suddenly disappear while the card is being drawn.
-	var chance := _kitten_chance()
-	_suspense_label.text = "🃏 %s می‌کشد… شانس گربه ٪%s 💥" % [
-		player_label(pid), fa_num(int(chance["percent"]))]
-	_suspense_label.visible = true
+	# v1.14: no repetitive «می‌کشد… شانس گربه» text; the gauge
+	# indicator already shows the chance. Deck shake only.
+	_suspense_label.text = ""
+	_suspense_label.visible = false
 	if _pile_widgets.has("draw_view"):
 		var dv: Control = _pile_widgets["draw_view"]
 		var origin := dv.position
@@ -2326,46 +2331,26 @@ func _commit_draw_with_suspense(pid: int) -> void:
 
 ## Defuse self-play: after the public kitten reveal the threatened
 ## player must drag their Defuse to the centre within 6s, else they
-## explode holding it (core defuse_timeout). Pass & Play: timer starts
-## only on the ready tap. Bots get a reaction delay and can miss.
+## explode holding it (core defuse_timeout). v1.14: timer starts
+## immediately on the draw. Bots get a reaction delay and can miss.
 func _begin_defuse_flow(pid: int) -> void:
 	if _defuse_player == pid and _defuse_phase in ["ready", "timing", "bot"]:
 		return # duplicate begin (double dismiss) must not restart it
 	_defuse_token += 1
 	_defuse_player = pid
 	if is_human(pid):
-		if human_count() > 1:
-			_defuse_phase = "ready"
-			_build_defuse_ready(pid)
-		else:
-			_start_defuse_timer(pid)
-	else:
-		_defuse_phase = "bot"
-		_bot_defuse_sequence(pid)
-
-
-func _build_defuse_ready(pid: int) -> void:
-	_clear_box(_kitten_box)
-	_kitten_box.add_child(_label("💥 گربهٔ انفجاری!", 38, true))
-	_kitten_box.add_child(_label(
-		"📱 گوشی را به %s بده.\nوقتی آماده بودی بزن؛ تایمر %s ثانیه‌ای شروع می‌شود و باید کارت «خنثی» را خودت بکشی وسط صفحه!"
-		% [player_label(pid), fa_num(int(DEFUSE_TIMER_SEC))], 24, true))
-	var ready := _big_button("✋ آماده‌ام — تایمر شروع شود!",
-		Color(0.75, 0.18, 0.18))
-	ready.custom_minimum_size = Vector2(0, 92)
-	ready.pressed.connect(func() -> void:
-		_click()
-		_kitten_overlay.visible = false
+		# v1.14 (Hosein): no «فهمیدم»/ready step — the timer
+		# starts immediately on the draw.
 		if game_mode == "table":
 			table_public = false
 			_picked_up_for = pid
 			_table_panel.visible = false
 			_game_panel.visible = true
 		viewer_id = pid
-		_start_defuse_timer(pid))
-	_kitten_box.add_child(ready)
-	_kitten_overlay.visible = true
-	_refresh()
+		_start_defuse_timer(pid)
+	else:
+		_defuse_phase = "bot"
+		_bot_defuse_sequence(pid)
 
 
 func _start_defuse_timer(pid: int) -> void:
@@ -2499,6 +2484,10 @@ func _show_turn_banner(pid: int) -> void:
 
 
 func _process(delta: float) -> void:
+	# v1.14: the game arrow is a root child; never let it linger
+	# over the table stage as a duplicate arrow.
+	if _game_arrow != null and not _game_panel.visible:
+		_game_arrow.visible = false
 	if _turn_banner_time > 0.0:
 		_turn_banner_time -= delta
 		if _turn_banner_time <= 0.0 and _turn_banner != null:
@@ -3098,8 +3087,7 @@ func _refresh_status(view: Dictionary) -> void:
 		EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
 			_status_label.text = "🙏 %s باید یک کارت بدهد…" % player_label(acting)
 		EKGameState.STAGE_DEFUSE:
-			_status_label.text = "💥 %s گربهٔ انفجاری کشید! خنثی می‌کند…" \
-				% player_label(acting)
+			_status_label.text = "" # v1.14: reveal + target say it
 		_:
 			# Whose turn it is: shown by the arrow + highlight, not text.
 			if is_human(acting):
@@ -3134,8 +3122,8 @@ func _refresh_piles(view: Dictionary) -> void:
 		return
 	_sig_piles = sig
 	if _pile_widgets.is_empty():
-		# v1.11 (Hosein): piles exactly at the table centre — discard
-		# left, deck right, small gap, nothing else in the row (the
+		# v1.11/v1.14 (Hosein): piles exactly at the table centre —
+		# deck left, discard right, small gap, nothing else in the row (the
 		# old info column pushed the pair off-centre). Kitten gauge
 		# sits above the deck; an equal-height info block above the
 		# discard keeps both cards level. Both piles are CARD_SIZE,
@@ -3184,6 +3172,9 @@ func _refresh_piles(view: Dictionary) -> void:
 		var draw_caption := _label("", 19, true)
 		draw_col.add_child(draw_caption)
 		_piles_row.add_child(draw_col)
+		# v1.14 (Hosein): swap piles — deck left, discard right,
+		# easier to play a card onto the discard.
+		_piles_row.move_child(draw_col, 0)
 		_pile_widgets = {
 			"draw_view": draw_view,
 			"draw_caption": draw_caption,
@@ -3502,7 +3493,7 @@ func _layout_fan() -> void:
 		# Lower rows draw above upper rows; browse/pickup above all.
 		var z := row * 40 + col
 		if browse_w > 0.001:
-			lift = (52.0 if rows == 1 else 42.0) * browse_w
+			lift = (88.0 if rows == 1 else 70.0) * browse_w # v1.14 higher
 			var bs := 1.0 + (0.20 if rows == 1 else 0.22) * browse_w
 			scale_v = Vector2(bs, bs)
 			if cid == _browse_id:
@@ -4823,6 +4814,8 @@ func _animate_bot_draw(pid: int) -> void:
 
 func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	_kitten_reveal = {"player_id": pid, "card": card}
+	_kitten_token += 1
+	var token := _kitten_token
 	_clear_box(_kitten_box)
 	_kitten_box.add_child(_label("💥 گربهٔ انفجاری!", 38, true))
 	var row := HBoxContainer.new()
@@ -4834,29 +4827,37 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	_kitten_box.add_child(row)
 	var has_defuse := engine.state.stage == EKGameState.STAGE_DEFUSE \
 		and engine.acting_player_id() == pid
-	var text := "%s گربهٔ انفجاری کشید!" % player_label(pid)
-	if has_defuse:
-		text += "\n🧯 فقط %s ثانیه فرصت دارد «خنثی» را خودش بکشد وسط صفحه!" \
-			% fa_num(int(DEFUSE_TIMER_SEC))
+	# v1.14 (Hosein): second person for the drawer, no «فهمیدم»
+	# button, and the defuse timer starts IMMEDIATELY.
+	var text := ""
+	if is_human(pid):
+		text = "گربهٔ انفجاری کشیدی!"
+		if has_defuse:
+			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی وسط صفحه!" \
+				% fa_num(int(DEFUSE_TIMER_SEC))
+		else:
+			text += "\n💀 خنثی نداشتی و منفجر شدی!"
 	else:
-		text += "\n💀 خنثی نداشت و منفجر شد!"
+		text = "%s گربهٔ انفجاری کشید!" % player_label(pid)
+		text += "\n🧯 خنثی می‌کند…" if has_defuse \
+			else "\n💀 خنثی نداشت و منفجر شد!"
 	_kitten_box.add_child(_label(text, 24, true))
-	var ok := _big_button("فهمیدم 👆", Color(0.75, 0.18, 0.18))
-	ok.custom_minimum_size = Vector2(0, 84)
-	ok.pressed.connect(func() -> void:
-		if _kitten_reveal.is_empty():
-			return # double-tap cannot begin defuse twice
-		_click()
-		_kitten_reveal = {}
-		_kitten_overlay.visible = false
-		_sig_overlays = ""
-		if engine.state.stage == EKGameState.STAGE_DEFUSE \
-				and engine.acting_player_id() == pid:
-			_begin_defuse_flow(pid)
-		_refresh()
-		_drive())
-	_kitten_box.add_child(ok)
 	_kitten_overlay.visible = true
+	if has_defuse:
+		_begin_defuse_flow(pid) # timer running NOW, reveal on top
+	# Reveal dismisses itself; no tap needed.
+	var gen := _generation
+	await _delay(1.1 if has_defuse else 1.6)
+	if token != _kitten_token or gen != _generation or engine == null:
+		return
+	if _kitten_reveal.is_empty():
+		return
+	_kitten_reveal = {}
+	_kitten_overlay.visible = false
+	_sig_overlays = ""
+	_refresh()
+	_drive()
+
 
 # ---------------------------------------------------------------- overlays
 
@@ -5507,8 +5508,19 @@ func run_smoke() -> bool:
 		failures.append("v1.4 kitten reveal leaves hand visible")
 	if _defuse_overlay.visible:
 		failures.append("v1.5 defuse panel overlaps kitten reveal")
+	# v1.14: second-person text, no «فهمیدم» button, timer NOW.
+	var kitten_text := ""
+	for ch in _kitten_box.get_children():
+		if ch is Label:
+			kitten_text += (ch as Label).text + " "
+		if ch is Button:
+			failures.append("v1.14 kitten reveal still has a button")
+	if not ("کشیدی" in kitten_text):
+		failures.append("v1.14 kitten text not second person: " + kitten_text)
+	if _defuse_phase != "timing":
+		failures.append("v1.14 defuse timer did not start immediately")
 	# v1.6: tall-phone aspect (~20:9, expand) — kitten panel and its
-	# «فهمیدم» button must stay fully inside the viewport, and every
+	# kitten panel must stay fully inside the viewport, and every
 	# overlay dim must exactly cover the viewport (stale anchor offsets
 	# pushed the panel off-screen on Hosein's phone).
 	get_tree().root.size = Vector2i(720, 1600)
@@ -5658,12 +5670,11 @@ func run_smoke() -> bool:
 	engine.state.draw_pile.push_front(
 		EKCard.new(982, EKCard.EXPLODING_KITTEN, 0))
 	apply_ui_action({"type": "draw_card", "player_id": 0})
+	_kitten_token += 1
 	_kitten_reveal = {}
 	_kitten_overlay.visible = false
-	_begin_defuse_flow(0)
-	if _defuse_phase != "ready":
-		failures.append("v1.7 multi-human defuse not waiting for ready tap")
-	_start_defuse_timer(0)
+	if _defuse_phase != "timing":
+		failures.append("v1.14 multi-human defuse timer not auto-started")
 	_defuse_time_left = 0.01
 	await get_tree().create_timer(0.2).timeout
 	if engine.state.player_by_id(0).is_alive:
@@ -5867,14 +5878,14 @@ func run_smoke() -> bool:
 	setup_peek_game.call()
 	await get_tree().process_frame
 	await get_tree().process_frame
-	# Piles: deck right, discard left, pair centred, fan-card size,
+	# Piles v1.14: deck left, discard right, pair centred, fan size,
 	# gauge above the deck.
 	var deck_r := _deck_global_rect()
 	var disc_r := _discard_global_rect()
 	var vp_c := get_viewport_rect().size.x * 0.5
-	if deck_r.get_center().x <= disc_r.get_center().x:
-		failures.append("v1.11 deck is not right of discard")
-	var pair_c := (disc_r.position.x + deck_r.end.x) * 0.5
+	if deck_r.get_center().x >= disc_r.get_center().x:
+		failures.append("v1.14 deck is not left of discard")
+	var pair_c := (deck_r.position.x + disc_r.end.x) * 0.5
 	if absf(pair_c - vp_c) > 8.0:
 		failures.append("v1.11 piles not centred: pair %f vs vp %f"
 			% [pair_c, vp_c])
@@ -6268,6 +6279,49 @@ func run_smoke() -> bool:
 			.hand_size() != thief_size + 1:
 		failures.append("v1.9 steal give did not transfer a card")
 	fast_mode = true
+	# --- v1.14: single arrow, no guide panel, swapped piles,
+	# higher browse lift, no repetitive chance text.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_refresh()
+	if _peek_prompt.visible:
+		failures.append("v1.14 big guide panel still shown")
+	if _suspense_label.visible or _suspense_label.text != "":
+		failures.append("v1.14 repetitive suspense text still shown")
+	var deck_r114 := _deck_global_rect()
+	var disc_r114 := _discard_global_rect()
+	if deck_r114.get_center().x >= disc_r114.get_center().x:
+		failures.append("v1.14 piles not swapped (deck must be left)")
+	_return_to_table()
+	await get_tree().process_frame
+	if _game_arrow.visible:
+		failures.append("v1.14 duplicate game arrow over table")
+	if not _table_arrow.visible:
+		failures.append("v1.14 table arrow missing")
+	# Browse lift: focused card rises well above its slot.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	touch.call(0, anchor_pos, true)
+	_refresh()
+	for cid in _fan_targets.keys():
+		var cv114 = _hand_views.get(cid)
+		if cv114 != null and is_instance_valid(cv114):
+			cv114.position = _fan_targets[cid]["pos"]
+	var first114 := int(_ordered_hand(0, engine.view_for(0)["players"][0].get("hand", []))[0]["id"])
+	touch.call(1, _card_centre_global(first114), true)
+	tdrag.call(1, _card_centre_global(first114) + Vector2(30, 0))
+	_layout_fan()
+	if _browse_id >= 0 and _fan_targets.has(_browse_id) and _fan_slots.has(_browse_id):
+		var slot_y114: float = (_fan_slots[_browse_id]["centre"] as Vector2).y - _fan_card_size().y * 0.5
+		var lift114: float = slot_y114 - (_fan_targets[_browse_id]["pos"] as Vector2).y
+		if lift114 < 55.0:
+			failures.append("v1.14 browse lift too low: %f" % lift114)
+	else:
+		failures.append("v1.14 browse did not focus a card")
+	touch.call(1, _card_centre_global(first114) + Vector2(30, 0), false)
+	touch.call(0, anchor_pos, false)
 	# Second finger taps a real button (sound toggle in settings).
 	_open_settings()
 	await get_tree().process_frame
