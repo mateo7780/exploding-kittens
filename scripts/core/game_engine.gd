@@ -188,6 +188,8 @@ func apply_action(action: Dictionary) -> Dictionary:
 			_emit({"type": "future_closed", "player_id": int(action["player_id"])})
 		"defuse":
 			_defuse(int(action["player_id"]), int(action["insert_index"]))
+		"defuse_timeout":
+			_defuse_timeout(int(action["player_id"]))
 		"resolve_pending":
 			_resolve_pending()
 	return {"ok": true, "error": "", "events": _event_queue.slice(before)}
@@ -226,6 +228,13 @@ func close_future(player_id: int) -> Dictionary:
 func defuse(player_id: int, insert_index: int) -> Dictionary:
 	return apply_action({"type": "defuse", "player_id": player_id,
 		"insert_index": insert_index})
+
+
+## v1.7 defuse timer: the threatened player failed to drag their Defuse
+## card to the centre within the countdown, so they explode with the
+## Defuse still in hand (whole hand, kitten included, is discarded).
+func defuse_timeout(player_id: int) -> Dictionary:
+	return apply_action({"type": "defuse_timeout", "player_id": player_id})
 
 
 ## Force-resolve the pending play now (headless/AI shortcut; ignores expiry).
@@ -440,6 +449,11 @@ func _draw_card(player_id: int) -> void:
 
 func _defuse(player_id: int, insert_index: int) -> void:
 	_do_defuse(state.player_by_id(player_id), insert_index)
+
+
+func _defuse_timeout(player_id: int) -> void:
+	_emit({"type": "defuse_timeout", "player_id": player_id})
+	_eliminate(state.player_by_id(player_id))
 
 
 func _do_defuse(player: EKPlayer, insert_index: int) -> void:

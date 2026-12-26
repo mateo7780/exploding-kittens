@@ -424,6 +424,22 @@ func _test_defuse() -> void:
 	check_eq(e3.state.draw_pile.size(), 1, "kitten auto-reinserted")
 	check_eq(e3.state.current_player_id(), 1, "auto-defuse ends turn")
 	check(e3.state.player_by_id(0).is_alive, "auto-defuse survives")
+	# v1.7 defuse timer expiry: explodes despite holding a Defuse.
+	var e4 := rig(3, {0: [["defuse"], ["skip"]], 1: [["attack"]],
+		2: [["favor"]]}, [["exploding_kitten"], ["shuffle"], ["skip"]])
+	check(not e4.defuse_timeout(0)["ok"], "timeout rejected before kitten")
+	e4.draw_card(0)
+	check_eq(e4.state.stage, EKGameState.STAGE_DEFUSE, "timeout: defuse stage")
+	check(not e4.defuse_timeout(1)["ok"], "timeout only for stage player")
+	check(e4.defuse_timeout(0)["ok"], "defuse timeout ok")
+	check(not e4.state.player_by_id(0).is_alive,
+		"timeout eliminates despite defuse in hand")
+	check_eq(count_in(e4.state.discard_pile, "defuse"), 1,
+		"unused defuse discarded on timeout")
+	check_eq(count_in(e4.state.discard_pile, "exploding_kitten"), 1,
+		"kitten discarded on timeout")
+	check_eq(e4.state.current_player_id(), 1, "turn passes after timeout")
+	check_eq(e4.state.stage, EKGameState.STAGE_NONE, "stage cleared on timeout")
 
 
 func _test_elimination_and_win() -> void:

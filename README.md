@@ -262,3 +262,26 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   overlays and full-screen panels; kitten card slightly smaller.
 - Smoke test asserts kitten panel + button inside a 720x1600 tall
   viewport and every overlay exactly covering it.
+
+## v1.7 — Peek, Nope freeze, defuse timer, explosion summary (2026-12-26)
+
+- Peek: multi-human hand visible only while a thumb holds an edge
+  anchor (lower third, clear of bottom edge); release hides instantly
+  and cancels drag; public coloured frame + name while open; hand
+  closes after play/draw so the phone is the public stage.
+- Nope freeze: big countdown + "everyone freeze" on reaction window
+  (overlay and table centre); fixed window/privacy rules unchanged.
+- Draw suspense beat before every draw commits; kitten-chance gauge
+  (kittens/deck %) beside the piles, green-to-red.
+- Defuse self-play: 6s countdown after public kitten reveal; human
+  drags Defuse to centre (Pass & Play timer starts on ready tap;
+  anchor release hides hand but timer keeps running), then secret
+  reinsert choice. Expiry explodes holding the Defuse (core
+  defuse_timeout). Bots react after a difficulty delay and can miss.
+- Explosion summary 5s (tap to skip): who exploded, players/deck/
+  kittens/chance remaining; winner screen after it.
+- Visual uplift: warm wooden radial table, gold-framed panels, tilted
+  piles, action buttons clear of the bottom edge.
+- Tests: core 441, AI 881, table 60, UI smoke PASS (incl. v1.7 peek/
+  gauge/defuse-timeout/explosion assertions). Screenshots normal +
+  tall 720x1600 reviewed under Xvfb; emoji tofu there only.

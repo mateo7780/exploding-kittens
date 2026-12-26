@@ -13,6 +13,9 @@ extends RefCounted
 ##   {"type": "give_card",      "player_id": int, "card_id": int}
 ##   {"type": "close_future",   "player_id": int}
 ##   {"type": "defuse",         "player_id": int, "insert_index": int}
+##   {"type": "defuse_timeout", "player_id": int}  (v1.7: 6s defuse timer
+##        expired before the Defuse card was dragged to the centre;
+##        the stage player explodes even though they hold a Defuse)
 ##   {"type": "resolve_pending"}  (system; only when the window expired)
 
 
@@ -146,6 +149,14 @@ static func validate_action(state: EKGameState, action: Dictionary, now_ms: int)
 			if not player.has_card(EKCard.DEFUSE) \
 					or not player.has_card(EKCard.EXPLODING_KITTEN):
 				return fail("missing_defuse_or_kitten")
+			return ok()
+		"defuse_timeout":
+			if state.stage != EKGameState.STAGE_DEFUSE:
+				return fail("no_defuse_pending")
+			if player_id != state.stage_player_id:
+				return fail("not_stage_player")
+			if not player.has_card(EKCard.EXPLODING_KITTEN):
+				return fail("missing_kitten")
 			return ok()
 	return fail("unknown_action")
 
