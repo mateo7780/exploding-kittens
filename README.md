@@ -328,3 +328,27 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   thumb-release held card, re-press no-duplicate, return re-hide,
   no-window/banner assertions. Screenshots normal + tall 720x1600
   in screenshots/v110/ reviewed; emoji tofu in Xvfb only.
+
+## v1.11 graphic fixes
+- Exact seat-to-seat turn arrow, draw flight straight into the hand,
+  two-row fan for large hands (third row only when very big), centre
+  piles exactly centred and fan-card sized.
+
+## v1.12 arrow direction + smooth browse + race guards
+- Turn arrow starts at the previous player and points at the current
+  player («نوبت رسید به این»), table and game views.
+- Fan browse root-cause fix: hit-testing used live animated card
+  rects, so enlarging a card moved its own centre and selection
+  oscillated between neighbours (flicker, hard horizontal slide).
+  Now stable slot geometry + continuous 2D focus with hysteresis;
+  enlarge/lift are distance weights, smoothed frame-rate
+  independently, no hand rebuild per motion event. Verified by
+  simulated horizontal drags at 8/14/20 cards (monotonic per row,
+  boundary jitter cannot flip, same view instances).
+- Race audit: token-owned async state (peek snap, AI move, draw
+  suspense/reveal, bot defuse), idempotent timer expiry
+  (claim/steal/defuse), committed actions and viewer changes cancel
+  stale gestures atomically, tweens bound to their nodes, kitten
+  dismiss double-tap guard, stale AI busy flag cannot stall a new
+  game. Tests: core 441, AI 881, table 60, UI smoke PASS.
+  Screenshots normal + tall 720x1600 in screenshots/v112/ reviewed.

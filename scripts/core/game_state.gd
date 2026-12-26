@@ -109,6 +109,19 @@ func next_player_id() -> int:
 	return pid if pid != current_player_id() else -1
 
 
+## Player who played before the current one: previous alive player
+## against the current direction, skipping eliminated seats.
+## v1.12: the turn arrow starts here and points at the current player.
+func previous_player_id() -> int:
+	if play_order.is_empty() or alive_count() < 2:
+		return -1
+	var pos := next_alive_pos(current_pos - direction, -direction)
+	if pos < 0:
+		return -1
+	var pid := int(play_order[pos])
+	return pid if pid != current_player_id() else -1
+
+
 ## Valid Favor / cat-pair targets for a player: other, alive, >= 1 card
 ## (source validateTarget / getValidCardActionTargets).
 func valid_targets(for_player_id: int) -> Array:

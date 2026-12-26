@@ -64,6 +64,27 @@ var _fan_offset := 0.0 # sideways browse shift, with inertia
 var _fan_velocity := 0.0
 var _drag: Dictionary = {} # active fan-card gesture state (browse/picked)
 var _browse_id := -1 # card enlarged while browsing the fan (not attached)
+# v1.12 atomic browse fix: hit-testing uses STABLE slot geometry
+# (never the live animated card rects — enlarging a card used to move
+# its own rect/centre, flip the selection to a neighbour, shrink it,
+# flip back... the «پر پر» flicker). Focus is a continuous slot
+# coordinate, smoothed in _process; enlarge/lift/parting are weights
+# of distance from focus, so nothing jumps discretely.
+var _fan_slots: Dictionary = {} # card_id -> {centre(local), row, col, spacing, idx}
+var _browse_focus := -1.0 # legacy slot coordinate (pickup helper)
+var _browse_focus_target := -1.0
+# 2D spatial focus (hand-local): rows make a 1D index non-monotonic
+# under a real finger, so enlarge weight is distance in slot space.
+var _browse_point := Vector2.INF # smoothed visual focus point
+var _browse_point_target := Vector2.INF # finger point (hand-local)
+var _fan_layout_count := 0 # smoke: motion must not rebuild the hand
+# v1.12 race guards: every async owner carries a token; a stale
+# coroutine/tween/timer can never clear a newer owner's state.
+var _peek_token := 0
+var _ai_token := 0
+var _suspense_token := 0
+var _draw_reveal_token := 0
+var _defuse_token := 0
 var _play_zone: PanelContainer # centre drop zone, shown only if playable
 var _play_zone_label: Label
 var _pair_ghost: EKCardView # translucent ×2 partner while dragging a cat
@@ -146,6 +167,7 @@ var _last_turn_banner_pid := -1
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
+var _ai_token_gen := -1
 var _nope_handled_signature := ""
 var _cover_mode := "" # "" | "pass" | "privacy"
 var _cover_for := -1
@@ -415,6 +437,9 @@ func _setup_screenshot_state(state_name: String) -> void:
 				_hand_order[0].append(1001 + i)
 			_sig_hand = ""
 			_sig_piles = ""
+			_turn_banner_time = 0.0
+			if _turn_banner != null:
+				_turn_banner.visible = false
 			_peek_anchor_down()
 			_refresh()
 			await get_tree().create_timer(0.4).timeout
@@ -516,6 +541,9 @@ func _setup_screenshot_state(state_name: String) -> void:
 				_hand_order[0].append(1201 + i)
 			_sig_hand = ""
 			_sig_piles = ""
+			_turn_banner_time = 0.0
+			if _turn_banner != null:
+				_turn_banner.visible = false
 			_peek_anchor_down()
 			_refresh()
 		"explosion":
@@ -1463,7 +1491,7 @@ func _seat_release(pid: int, card: Control, in_game: bool,
 	_seat_drag = {}
 	if card != null and is_instance_valid(card):
 		card.z_index = 0
-		var tween := create_tween()
+		var tween := create_tween().bind_node(card)
 		tween.tween_property(card, "scale", Vector2.ONE, 0.18) \
 			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	_click()
@@ -1754,17 +1782,19 @@ func _update_table_arrow() -> void:
 		view_size = Vector2(720, 1280)
 	var centre := view_size * 0.5
 	var current := engine.state.current_player_id()
-	var nxt := engine.state.next_player_id()
-	if current < 0 or nxt < 0 or current == nxt \
+	# v1.12 (Hosein): arrow starts at the PREVIOUS player and its
+	# tip points at the player whose turn it is now («نوبت رسید به این»).
+	var prev := engine.state.previous_player_id()
+	if current < 0 or prev < 0 or current == prev \
 			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		_table_arrow.visible = false
 		return
-	var a: Vector2 = _seat_positions.get(current, Vector2(0.5, 0.88))
-	var b: Vector2 = _seat_positions.get(nxt, Vector2(0.5, 0.12))
+	var a: Vector2 = _seat_positions.get(prev, Vector2(0.5, 0.88))
+	var b: Vector2 = _seat_positions.get(current, Vector2(0.5, 0.12))
 	var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
 	var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
-	# v1.11: exact seat-edge -> seat-edge arrow (profile card is
-	# 250x150, so shorten by ~115px each end); tip touches next seat.
+	# v1.11 exact seat-edge arrow; v1.12 prev seat -> current seat,
+	# tip touches the current player (profile card 250x150).
 	var dir := (pb - pa).normalized()
 	_table_arrow.set_segment(pa + dir * 115.0, pb - dir * 118.0, centre)
 	_table_arrow.visible = _table_panel.visible
@@ -1779,26 +1809,25 @@ func _update_game_arrow() -> void:
 			_game_arrow.visible = false
 		return
 	var current := engine.state.current_player_id()
-	var nxt := engine.state.next_player_id()
-	if current < 0 or nxt < 0 or current == nxt \
+	var prev := engine.state.previous_player_id() # v1.12: prev -> current
+	if current < 0 or prev < 0 or current == prev \
 			or current >= _player_widgets.size() \
-			or nxt >= _player_widgets.size() \
+			or prev >= _player_widgets.size() \
 			or engine.state.phase == EKGameState.PHASE_GAME_OVER:
 		_game_arrow.visible = false
 		return
-	var pa: Vector2 = (_player_widgets[current]["panel"] as Control) \
+	var pa: Vector2 = (_player_widgets[prev]["panel"] as Control) \
 		.get_global_rect().get_center()
-	var pb: Vector2 = (_player_widgets[nxt]["panel"] as Control) \
+	var pb: Vector2 = (_player_widgets[current]["panel"] as Control) \
 		.get_global_rect().get_center()
 	if pa == Vector2.ZERO or pb == Vector2.ZERO:
 		_game_arrow.visible = false
 		return
-	# v1.11: panels nearly touch, so the arrow runs along their top
-	# edges: tail on current panel's top centre, tip exactly on the
-	# next panel's top centre, bowed slightly upward.
-	var pa_r: Rect2 = (_player_widgets[current]["panel"] as Control) \
+	# v1.11 top-edge arrow; v1.12 tail on PREVIOUS panel, tip exactly
+	# on the CURRENT panel, bowed slightly upward.
+	var pa_r: Rect2 = (_player_widgets[prev]["panel"] as Control) \
 		.get_global_rect()
-	var pb_r: Rect2 = (_player_widgets[nxt]["panel"] as Control) \
+	var pb_r: Rect2 = (_player_widgets[current]["panel"] as Control) \
 		.get_global_rect()
 	var from_p := Vector2(pa.x, pa_r.position.y - 4.0)
 	var to_p := Vector2(pb.x, pb_r.position.y - 4.0)
@@ -1842,7 +1871,7 @@ func press_nope_button(pid: int) -> bool:
 		btn = _profile_widgets[pid]["nope"]
 	if btn != null and is_instance_valid(btn):
 		btn.pivot_offset = btn.size * 0.5
-		var tween := create_tween()
+		var tween := create_tween().bind_node(btn)
 		tween.tween_property(btn, "scale", Vector2(1.14, 1.14), 0.09)
 		tween.tween_property(btn, "scale", Vector2.ONE, 0.13)
 	# v1.9 steal: victim pressing their own circle opens their hand
@@ -1897,6 +1926,8 @@ func press_nope_button(pid: int) -> bool:
 ## v1.9 claim expiry: the Nope was not played in time, so the
 ## original action resolves now (pending window force-closed).
 func _claim_expired() -> void:
+	if _claim_pid < 0:
+		return # idempotent: a resolved claim cannot expire twice
 	_claim_pid = -1
 	_claim_time_left = 0.0
 	_close_peek()
@@ -1913,6 +1944,10 @@ func _claim_expired() -> void:
 ## v1.9 steal expiry: victim gave nothing in 5s, engine gives a
 ## random card from their hand to the thief.
 func _steal_expired() -> void:
+	if _steal_pid < 0 or engine == null \
+			or engine.state.stage != EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		_steal_pid = -1
+		return # idempotent / stage already moved on
 	var pid := _steal_pid
 	_steal_pid = -1
 	_steal_time_left = 0.0
@@ -2090,9 +2125,14 @@ func _peek_anchor_down() -> void:
 	if not _peek_required():
 		return
 	_peek_open = true
+	_peek_token += 1
+	var token := _peek_token
+	var viewer := viewer_id
 	_sig_overlays = ""
 	_refresh()
 	await get_tree().process_frame
+	if token != _peek_token or not _peek_open or viewer_id != viewer:
+		return # thumb lifted / turn changed during the frame: no snap
 	_layout_fan()
 	# Fan animation pauses while hidden; snap to targets on open so
 	# the hand is immediately readable, not sliding in from a stack.
@@ -2139,6 +2179,10 @@ func _adopt_held_finger() -> void:
 func _cancel_card_gestures() -> void:
 	_drag = {}
 	_browse_id = -1
+	_browse_focus = -1.0
+	_browse_focus_target = -1.0
+	_browse_point = Vector2.INF
+	_browse_point_target = Vector2.INF
 	_clear_pair_ghost()
 	if not _deck_pull.is_empty():
 		_deck_pull = {}
@@ -2166,6 +2210,7 @@ func _peek_anchor_up() -> void:
 	if not _peek_open:
 		return
 	_peek_open = false
+	_peek_token += 1
 	if String(_drag.get("state", "")) == "picked":
 		# Keep the dragged card out; cancel everything else. The
 		# defuse/claim/steal timers keep running either way.
@@ -2184,6 +2229,7 @@ func _peek_anchor_up() -> void:
 
 func _close_peek() -> void:
 	_peek_open = false
+	_peek_token += 1
 	_anchor_touch_index = -1
 	_anchor_mouse = false
 	_cancel_card_gestures()
@@ -2254,6 +2300,8 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	if _draw_suspense_active or engine == null:
 		return
 	_draw_suspense_active = true
+	_suspense_token += 1
+	var token := _suspense_token
 	_close_peek()
 	var chance := _kitten_chance()
 	_suspense_label.text = "🃏 %s می‌کشد… شانس گربه ٪%s 💥" % [
@@ -2262,7 +2310,7 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	if _pile_widgets.has("draw_view"):
 		var dv: Control = _pile_widgets["draw_view"]
 		var origin := dv.position
-		var tw := create_tween()
+		var tw := create_tween().bind_node(dv)
 		for i in 6:
 			tw.tween_property(dv, "position",
 				origin + Vector2(randf_range(-7, 7), randf_range(-4, 4)),
@@ -2270,6 +2318,8 @@ func _commit_draw_with_suspense(pid: int) -> void:
 		tw.tween_property(dv, "position", origin, 0.06)
 	var gen := _generation
 	await _delay(DRAW_SUSPENSE_SEC)
+	if token != _suspense_token:
+		return # a newer draw/restart owns the suspense state now
 	_draw_suspense_active = false
 	_suspense_label.visible = false
 	if gen != _generation or engine == null:
@@ -2290,6 +2340,9 @@ func _commit_draw_with_suspense(pid: int) -> void:
 ## explode holding it (core defuse_timeout). Pass & Play: timer starts
 ## only on the ready tap. Bots get a reaction delay and can miss.
 func _begin_defuse_flow(pid: int) -> void:
+	if _defuse_player == pid and _defuse_phase in ["ready", "timing", "bot"]:
+		return # duplicate begin (double dismiss) must not restart it
+	_defuse_token += 1
 	_defuse_player = pid
 	if is_human(pid):
 		if human_count() > 1 or game_mode == "table":
@@ -2337,6 +2390,7 @@ func _start_defuse_timer(pid: int) -> void:
 
 func _bot_defuse_sequence(pid: int) -> void:
 	var gen := _generation
+	var token := _defuse_token
 	var difficulty := String(configs[pid].get("difficulty", "medium"))
 	var reaction := randf_range(2.0, 7.5) # easy can miss the 6s window
 	if difficulty == "medium":
@@ -2346,7 +2400,7 @@ func _bot_defuse_sequence(pid: int) -> void:
 	_defuse_time_left = DEFUSE_TIMER_SEC
 	_refresh()
 	await _delay(minf(reaction, DEFUSE_TIMER_SEC))
-	if gen != _generation or engine == null \
+	if gen != _generation or token != _defuse_token or engine == null \
 			or engine.state.stage != EKGameState.STAGE_DEFUSE \
 			or _defuse_player != pid:
 		return
@@ -2363,8 +2417,13 @@ func _bot_defuse_sequence(pid: int) -> void:
 
 
 func _defuse_expired(pid: int) -> void:
+	if _defuse_player != pid or _defuse_phase not in ["timing", "bot"] \
+			or engine == null \
+			or engine.state.stage != EKGameState.STAGE_DEFUSE:
+		return # idempotent: already defused / stage moved on
 	_defuse_phase = ""
 	_defuse_player = -1
+	_defuse_token += 1
 	_close_peek()
 	apply_ui_action({"type": "defuse_timeout", "player_id": pid})
 
@@ -2455,6 +2514,16 @@ func _process(delta: float) -> void:
 		_turn_banner_time -= delta
 		if _turn_banner_time <= 0.0 and _turn_banner != null:
 			_turn_banner.visible = false
+	# v1.12: smooth the continuous browse focus toward the finger;
+	# relayout only while it actually moves (no per-event rebuild).
+	if not _drag.is_empty() and String(_drag.get("state", "")) == "browse" \
+			and _browse_point != Vector2.INF \
+			and _browse_point_target != Vector2.INF:
+		var fk := 1.0 - exp(-18.0 * delta)
+		var new_point := _browse_point.lerp(_browse_point_target, fk)
+		if new_point.distance_to(_browse_point) > 0.05:
+			_browse_point = new_point
+			_layout_fan()
 	_animate_fan(delta)
 	_update_play_zone()
 	_update_peek_nodes()
@@ -2465,6 +2534,7 @@ func _process(delta: float) -> void:
 		_defuse_time_left -= delta * (20.0 if fast_mode else 1.0)
 		if _defuse_time_left <= 0.0 and _defuse_phase == "timing":
 			_defuse_expired(_defuse_player)
+			return # state changed under us; other timers next frame
 		elif _defuse_phase == "timing" and _play_button != null:
 			_play_button.text = "🧯 خنثی را بازی کن! (%s)" \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
@@ -2674,13 +2744,22 @@ func _delay(seconds: float) -> void:
 
 
 func _schedule_ai_move(pid: int) -> void:
-	if _ai_busy:
+	if _ai_busy and _ai_token_gen == _generation:
 		return
+	# A busy flag left by a previous game must not stall this one:
+	# take ownership with a fresh token; the stale coroutine wakes,
+	# sees the token mismatch and neither acts nor clears busy.
 	_ai_busy = true
+	_ai_token += 1
+	_ai_token_gen = _generation
+	var token := _ai_token
 	var gen := _generation
 	await _delay(0.85)
+	if token != _ai_token:
+		return
 	_ai_busy = false
 	if gen != _generation or engine == null:
+		_drive() # reschedule for the current game instead of stalling
 		return
 	if engine.pending_open() or engine.acting_player_id() != pid:
 		_drive()
@@ -2737,7 +2816,7 @@ func _bot_nope_sequence(gen: int, sig: String) -> void:
 					var bbtn: Button = _profile_widgets[pid]["nope"]
 					if bbtn != null and is_instance_valid(bbtn):
 						bbtn.pivot_offset = bbtn.size * 0.5
-						var tw := create_tween()
+						var tw := create_tween().bind_node(bbtn)
 						tw.tween_property(bbtn, "scale",
 							Vector2(1.25, 1.25), 0.12)
 						tw.tween_property(bbtn, "scale", Vector2.ONE, 0.18)
@@ -2775,6 +2854,13 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 	var actor := int(action.get("player_id", -1))
 	var result := engine.apply_action(action)
 	if bool(result.get("ok", false)):
+		# Any committed action (bot/timer/other finger) invalidates a
+		# gesture started against the old state: cancel it atomically
+		# so a stale drag can never play/reorder into the new turn.
+		# (The acting finger already cleared its own drag on release.)
+		_cancel_card_gestures()
+		_browse_focus = -1.0
+		_browse_focus_target = -1.0
 		_click()
 		selected_ids.clear()
 		if String(action.get("type", "")) == "play_nope":
@@ -3190,6 +3276,13 @@ func _ordered_hand(pid: int, hand: Array) -> Array:
 
 
 func _refresh_hand(view: Dictionary) -> void:
+	if not _drag.is_empty():
+		var drag_viewer := int(_drag.get("viewer", viewer_id))
+		if drag_viewer != viewer_id or viewer_id < 0 \
+				or _card_in_hand(int(_drag.get("card_id", -1))).is_empty():
+			_cancel_card_gestures() # card/viewer gone under the finger
+			_browse_focus = -1.0
+			_browse_focus_target = -1.0
 	var hand_sig := ""
 	if viewer_id >= 0:
 		for card in view["players"][viewer_id].get("hand", []):
@@ -3320,6 +3413,7 @@ func _fan_card_size() -> Vector2:
 func _layout_fan() -> void:
 	if _hand_box == null or viewer_id < 0:
 		return
+	_fan_layout_count += 1
 	# Only the current hand's views: stale views queue_freed during a
 	# refresh are still children this frame and must not inflate the
 	# row count (v1.11 two-row layout exposed this).
@@ -3394,17 +3488,34 @@ func _layout_fan() -> void:
 		var t := (float(col) - mid) / maxf(1.0, mid)
 		var y := bottom_y - row_step * float(rows - 1 - row)
 		var selected := cid in selected_ids
-		var browsing := cid == _browse_id and not picked
 		var partner := cid == partner_id
+		var base_pos := Vector2(x, y + absf(t) * 6.0)
+		# Stable slot geometry for hit-testing (pre-lift/pre-scale).
+		_fan_slots[cid] = {"centre": base_pos + card_size * 0.5,
+			"row": row, "col": col, "spacing": spacing, "idx": i,
+			"card_size": card_size}
+		# v1.12 continuous browse weight from the smoothed 2D focus:
+		# neighbours part/enlarge gradually, never swap discretely.
+		var browse_w := 0.0
+		if not picked and _browse_point != Vector2.INF \
+				and not _drag.is_empty() \
+				and String(_drag.get("state", "")) == "browse":
+			var centre0 := base_pos + card_size * 0.5
+			var dx := (centre0.x - _browse_point.x) / maxf(spacing, 28.0)
+			var dy := (centre0.y - _browse_point.y) \
+				/ maxf(card_size.y * 0.52, 40.0)
+			browse_w = clampf(1.0 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
+			browse_w = browse_w * browse_w * (3.0 - 2.0 * browse_w)
 		var lift := 0.0
 		var scale_v := Vector2.ONE
 		# Lower rows draw above upper rows; browse/pickup above all.
 		var z := row * 40 + col
-		if browsing:
-			lift = 52.0 if rows == 1 else 42.0
-			var bs := 1.20 if rows == 1 else 1.22
+		if browse_w > 0.001:
+			lift = (52.0 if rows == 1 else 42.0) * browse_w
+			var bs := 1.0 + (0.20 if rows == 1 else 0.22) * browse_w
 			scale_v = Vector2(bs, bs)
-			z = 150
+			if cid == _browse_id:
+				z = 150
 		elif partner:
 			lift = 34.0
 			scale_v = Vector2(1.12, 1.12)
@@ -3413,22 +3524,26 @@ func _layout_fan() -> void:
 			lift = 40.0
 			scale_v = Vector2(1.14, 1.14)
 			z = 100
-		var pos := Vector2(x, y + absf(t) * 6.0 - lift)
-		if browsing:
+		var pos := base_pos - Vector2(0, lift)
+		if browse_w > 0.5:
 			# Keep the enlarged card fully on screen.
 			var bw := card_size.x * scale_v.x
 			pos.x = clampf(pos.x, inset - 40.0,
 				inset + width - bw + 40.0)
-		cv.custom_minimum_size = card_size
-		cv.size = card_size
-		cv.pivot_offset = Vector2(card_size.x * 0.5, card_size.y)
+		if cv.size != card_size:
+			cv.custom_minimum_size = card_size
+			cv.size = card_size
+		var pivot := Vector2(card_size.x * 0.5, card_size.y)
+		if cv.pivot_offset != pivot:
+			cv.pivot_offset = pivot
 		_fan_targets[cid] = {"pos": pos,
-			"rot": 0.0 if browsing else t * 8.0,
+			"rot": t * 8.0 * (1.0 - browse_w),
 			"scale": scale_v, "z": z, "row": row}
 		if cv.position == Vector2.ZERO:
 			cv.position = pos
 			cv.rotation_degrees = t * 8.0
-		cv.z_index = z
+		if cv.z_index != z:
+			cv.z_index = z
 
 
 ## Smooth motion: dragged card eases after the finger with a tilt;
@@ -3436,7 +3551,7 @@ func _layout_fan() -> void:
 func _animate_fan(delta: float) -> void:
 	if _hand_box == null or not _hand_box.visible:
 		return
-	var k := clampf(delta * 14.0, 0.0, 1.0)
+	var k := 1.0 - exp(-14.0 * delta) # frame-rate independent
 	var picked := not _drag.is_empty() \
 		and String(_drag.get("state", "")) == "picked"
 	var drag_cid := int(_drag.get("card_id", -1)) if picked else -1
@@ -3447,7 +3562,7 @@ func _animate_fan(delta: float) -> void:
 		var cid := int(cv.card.get("id", -1))
 		if cid == drag_cid and _drag.has("target_pos"):
 			cv.position = cv.position.lerp(_drag["target_pos"],
-				clampf(delta * 22.0, 0.0, 1.0))
+				1.0 - exp(-22.0 * delta))
 			var tilt := clampf(float(_drag.get("tilt", 0.0)), -18.0, 18.0)
 			cv.rotation_degrees = lerpf(cv.rotation_degrees, tilt, k)
 			cv.scale = cv.scale.lerp(Vector2(1.18, 1.18), k)
@@ -4118,34 +4233,69 @@ func _card_centre_global(cid: int) -> Vector2:
 
 
 func _card_under_finger(pos: Vector2) -> Dictionary:
-	# Fan card whose rect contains the point with nearest centre
-	# (the visible strip belongs to that card even under overlap);
-	# fall back
-	# to nearest centre within the hand band so sliding between
-	# overlapping cards/rows still browses smoothly.
+	# v1.12: STABLE slot geometry only. The old version measured the
+	# live animated rects: browsing enlarged/lifted a card, its centre
+	# moved, the next motion event selected a neighbour, that one
+	# enlarged and flipped selection back — cards flickered («پر پر»)
+	# and horizontal browse fought the finger, worst in 2-3 rows.
+	var hand_rect := _hand_box.get_global_rect()
+	if pos.y < hand_rect.position.y - 70.0 \
+			or pos.y > hand_rect.position.y + hand_rect.size.y + 30.0:
+		return {}
+	var local := pos - hand_rect.position
 	var best: Dictionary = {}
-	var best_d := 1e9
-	var nearest: Dictionary = {}
-	var nearest_d := 1e9
-	for cid in _hand_views.keys():
-		var cv = _hand_views[cid]
-		if cv == null or not is_instance_valid(cv) or not cv.visible:
+	var best_score := 1e18
+	for cid in _fan_slots.keys():
+		if _card_in_hand(int(cid)).is_empty():
 			continue
-		var rect: Rect2 = (cv as Control).get_global_rect()
-		var d := rect.get_center().distance_to(pos)
-		if rect.has_point(pos) and d < best_d:
-			best_d = d
+		var slot: Dictionary = _fan_slots[cid]
+		var centre: Vector2 = slot["centre"]
+		var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
+		var cs: Vector2 = slot.get("card_size", CARD_SIZE)
+		var dx := (local.x - centre.x) / spacing
+		var dy := (local.y - centre.y) / maxf(cs.y * 0.52, 40.0)
+		var score := dx * dx + dy * dy
+		if score < best_score:
+			best_score = score
 			best = _card_in_hand(int(cid))
-		if d < nearest_d:
-			nearest_d = d
-			nearest = _card_in_hand(int(cid))
 	if not best.is_empty():
 		return best
-	var hand_rect := _hand_box.get_global_rect()
-	if pos.y >= hand_rect.position.y - 70.0 \
-			and pos.y <= hand_rect.position.y + hand_rect.size.y + 30.0:
-		return nearest
-	return {}
+	# No slots yet (first frame): fall back to hand order centre.
+	var order: Array = _hand_order.get(viewer_id, [])
+	if order.is_empty():
+		return {}
+	return _card_in_hand(int(order[order.size() / 2]))
+
+
+## Continuous slot coordinate under the finger (v1.12): nearest
+## stable slot plus the fractional offset within it, so horizontal
+## movement maps monotonically to focus even at 20 cards / 3 rows.
+func _browse_focus_at(pos: Vector2) -> float:
+	var card := _card_under_finger(pos)
+	if card.is_empty():
+		return _browse_focus_target
+	var cid := int(card["id"])
+	if not _fan_slots.has(cid):
+		return _browse_focus_target
+	var slot: Dictionary = _fan_slots[cid]
+	var local := pos - _hand_box.get_global_rect().position
+	var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
+	var frac := clampf((local.x - (slot["centre"] as Vector2).x) / spacing,
+		-0.5, 0.5)
+	var n := maxi(_hand_order.get(viewer_id, []).size(), 1)
+	return clampf(float(slot["idx"]) + frac, 0.0, float(n - 1))
+
+
+func _slot_score(cid: int, pos: Vector2) -> float:
+	if not _fan_slots.has(cid):
+		return 1e18
+	var slot: Dictionary = _fan_slots[cid]
+	var local := pos - _hand_box.get_global_rect().position
+	var centre: Vector2 = slot["centre"]
+	var cs: Vector2 = slot.get("card_size", CARD_SIZE)
+	var dx := (local.x - centre.x) / maxf(float(slot.get("spacing", 40.0)), 28.0)
+	var dy := (local.y - centre.y) / maxf(cs.y * 0.52, 40.0)
+	return dx * dx + dy * dy
 
 
 func _fan_press(pos: Vector2, card: Dictionary,
@@ -4155,8 +4305,13 @@ func _fan_press(pos: Vector2, card: Dictionary,
 	var cid := int(card["id"])
 	_fan_velocity = 0.0
 	_browse_id = cid
+	_layout_fan() # ensure stable slots exist before measuring focus
+	_browse_focus_target = _browse_focus_at(pos)
+	_browse_focus = _browse_focus_target
+	_browse_point_target = pos - _hand_box.get_global_rect().position
+	_browse_point = _browse_point_target
 	_drag = {"state": "browse", "card_id": cid, "card": card,
-		"owner": owner,
+		"owner": owner, "viewer": viewer_id,
 		"start": pos, "last": pos, "still_pos": pos,
 		"still_since": Time.get_ticks_msec(), "moved": false,
 		"tilt": 0.0, "partner_id": -1}
@@ -4165,6 +4320,9 @@ func _fan_press(pos: Vector2, card: Dictionary,
 
 func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	if _drag.is_empty():
+		return
+	if int(_drag.get("viewer", viewer_id)) != viewer_id:
+		_cancel_card_gestures() # turn/viewer changed mid-gesture
 		return
 	_drag["last"] = pos
 	if pos.distance_to(_drag["start"]) > 12.0:
@@ -4182,16 +4340,26 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 			# keeps browsing instead of grabbing mid-slide.
 			_pickup_card()
 		else:
-			# Sliding browses: enlarge whatever is under the finger now.
+			# v1.12 sliding browses by continuous focus over stable
+			# slots. _browse_id changes only past a hysteresis band
+			# (midpoint +/- 0.08 slot), so jitter at a boundary can
+			# never oscillate; visual enlarge is weight-smoothed in
+			# _process/_layout_fan, not rebuilt per motion event.
+			_browse_focus_target = _browse_focus_at(pos)
+			_browse_point_target = pos \
+				- _hand_box.get_global_rect().position
 			var card := _card_under_finger(pos)
-			if not card.is_empty() and int(card["id"]) != int(_drag["card_id"]):
-				_drag["card_id"] = int(card["id"])
-				_drag["card"] = card
-				_browse_id = int(card["id"])
-				_drag["still_pos"] = pos
-				_drag["still_since"] = Time.get_ticks_msec()
-				_layout_fan()
-			elif pos.distance_to(_drag["still_pos"]) > 18.0 \
+			if not card.is_empty() \
+					and int(card["id"]) != int(_drag["card_id"]):
+				# Hysteresis in slot-space score: the challenger must
+				# be clearly closer, so boundary jitter cannot flip.
+				var cur_score := _slot_score(int(_drag["card_id"]), pos)
+				var new_score := _slot_score(int(card["id"]), pos)
+				if new_score < cur_score - 0.12:
+					_drag["card_id"] = int(card["id"])
+					_drag["card"] = card
+					_browse_id = int(card["id"])
+			if pos.distance_to(_drag["still_pos"]) > 18.0 \
 					and pos.y >= (_drag["still_pos"] as Vector2).y - 10.0:
 				_drag["still_pos"] = pos
 				_drag["still_since"] = Time.get_ticks_msec()
@@ -4250,6 +4418,12 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 func _pickup_card() -> void:
 	if _drag.is_empty() or String(_drag.get("state", "")) != "browse":
 		return
+	# Pick up the card the finger is actually over (focus target),
+	# even if the hysteresis band has not switched _browse_id yet.
+	var fc := _card_under_finger(_drag.get("last", Vector2.ZERO))
+	if not fc.is_empty():
+		_drag["card_id"] = int(fc["id"])
+		_drag["card"] = fc
 	var cid := int(_drag["card_id"])
 	var card: Dictionary = _drag["card"]
 	var order: Array = _hand_order.get(viewer_id, [])
@@ -4306,6 +4480,10 @@ func _fan_release(pos: Vector2) -> void:
 	var insert_idx := int(_drag.get("insert_idx", -1))
 	_drag = {}
 	_browse_id = -1
+	_browse_focus = -1.0
+	_browse_focus_target = -1.0
+	_browse_point = Vector2.INF
+	_browse_point_target = Vector2.INF
 	_clear_pair_ghost()
 	if state == "picked":
 		# v1.5: dropping on the discard pile plays the card (the
@@ -4496,7 +4674,7 @@ func _deck_release(pos: Vector2) -> void:
 		if _pull_card != null and is_instance_valid(_pull_card):
 			var card := _pull_card
 			_pull_card = null
-			var tw := create_tween()
+			var tw := create_tween().bind_node(card)
 			tw.tween_property(card, "position",
 				_deck_global_rect().position, 0.18)
 			tw.tween_callback(card.queue_free)
@@ -4539,7 +4717,7 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	view.pivot_offset = rect.size * 0.5
 	add_child(view)
 	var dur := 0.05 if fast_mode else 0.45
-	var tw := create_tween()
+	var tw := create_tween().bind_node(view)
 	tw.tween_property(view, "position", dest, dur) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.parallel().tween_property(view, "scale:x", 0.05, dur * 0.5)
@@ -4548,13 +4726,14 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	tw.tween_interval(0.05 if fast_mode else 0.35)
 	tw.tween_property(view, "modulate:a", 0.0, 0.2)
 	tw.tween_callback(view.queue_free)
-	_finish_draw_reveal_later(_generation)
+	_draw_reveal_token += 1
+	_finish_draw_reveal_later(_generation, _draw_reveal_token)
 
 
-func _finish_draw_reveal_later(gen: int) -> void:
+func _finish_draw_reveal_later(gen: int, token: int) -> void:
 	await get_tree().create_timer(0.1 if fast_mode else 1.25).timeout
-	if gen != _generation or engine == null:
-		return
+	if gen != _generation or token != _draw_reveal_token or engine == null:
+		return # a newer reveal/restart owns this state
 	_draw_reveal_active = false
 	_draw_reveal_for = -1
 	_refresh()
@@ -4580,7 +4759,7 @@ func _animate_bot_draw(pid: int) -> void:
 		var frac: Vector2 = _seat_positions[pid]
 		dest = frac * get_viewport_rect().size - rect.size * 0.5
 	var dur := 0.05 if fast_mode else 0.55
-	var tw := create_tween()
+	var tw := create_tween().bind_node(view)
 	tw.tween_property(view, "position", dest, dur) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
 	tw.parallel().tween_property(view, "scale", Vector2(0.55, 0.55), dur)
@@ -4613,6 +4792,8 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	var ok := _big_button("فهمیدم 👆", Color(0.75, 0.18, 0.18))
 	ok.custom_minimum_size = Vector2(0, 84)
 	ok.pressed.connect(func() -> void:
+		if _kitten_reveal.is_empty():
+			return # double-tap cannot begin defuse twice
 		_click()
 		_kitten_reveal = {}
 		_kitten_overlay.visible = false
@@ -5655,26 +5836,26 @@ func run_smoke() -> bool:
 			% [gauge_r, deck_r])
 	if absf(deck_r.get_center().y - disc_r.get_center().y) > 6.0:
 		failures.append("v1.11 piles not level")
-	# Arrow: tip lands on next player's panel edge, tail at current.
+	# Arrow v1.12: tail at PREVIOUS player, tip on CURRENT player.
 	_update_game_arrow()
 	var cur_pid := engine.state.current_player_id()
-	var nxt_pid := engine.state.next_player_id()
+	var nxt_pid := engine.state.previous_player_id()
 	if not _game_arrow.segment_mode or not _game_arrow.visible:
 		failures.append("v1.11 game arrow not in segment mode")
 	else:
-		var pa_c: Vector2 = (_player_widgets[cur_pid]["panel"]
+		var pa_c: Vector2 = (_player_widgets[nxt_pid]["panel"]
 			as Control).get_global_rect().get_center()
-		var pb_c: Vector2 = (_player_widgets[nxt_pid]["panel"]
+		var pb_c: Vector2 = (_player_widgets[cur_pid]["panel"]
 			as Control).get_global_rect().get_center()
 		var seg_dir := (_game_arrow.seg_to - _game_arrow.seg_from) \
 			.normalized()
 		if seg_dir.dot((pb_c - pa_c).normalized()) < 0.95:
-			failures.append("v1.11 arrow does not point at next player")
+			failures.append("v1.12 arrow does not point prev->current")
 		if _game_arrow.seg_to.distance_to(pb_c) > 95.0:
-			failures.append("v1.11 arrow tip far from next seat: %f"
+			failures.append("v1.12 arrow tip far from current seat: %f"
 				% _game_arrow.seg_to.distance_to(pb_c))
 		if _game_arrow.seg_from.distance_to(pa_c) > 95.0:
-			failures.append("v1.11 arrow tail far from current seat")
+			failures.append("v1.12 arrow tail far from previous seat")
 	# Fan rows: 8->1, 14->2, 20->3, targets carry their row.
 	if _fan_rows(8) != 1 or _fan_rows(14) != 2 or _fan_rows(20) != 3:
 		failures.append("v1.11 fan row counts wrong")
@@ -5719,6 +5900,131 @@ func run_smoke() -> bool:
 		if not _hand_box.get_global_rect().grow(60.0).has_point(to_p):
 			failures.append("v1.11 draw flight does not end in hand: %s"
 				% to_p)
+	# --- v1.12: smooth browse (stable slots + continuous focus +
+	# hysteresis) at 8/14/20 cards, prev->current arrow, race guards.
+	for spec_n2 in [8, 14, 20]:
+		setup_peek_game.call()
+		var hand_b: Array = []
+		for i in spec_n2:
+			hand_b.append(EKCard.new(1400 + i, EKCard.SKIP, 0))
+		engine.state.player_by_id(0).hand = hand_b
+		_hand_order[0] = []
+		for c in hand_b:
+			_hand_order[0].append(c.id)
+		_sig_hand = ""
+		_refresh()
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_peek_anchor_down()
+		await get_tree().process_frame
+		_layout_fan()
+		var view_ids_before := {}
+		for c in hand_b:
+			view_ids_before[c.id] = (_hand_views[c.id] as Object).get_instance_id()
+		var slot_centres: Array = []
+		for c in hand_b:
+			slot_centres.append(_hand_box.get_global_rect().position
+				+ (_fan_slots[c.id]["centre"] as Vector2))
+		var focus_seq: Array = []
+		var browse_seq: Array = []
+		# Realistic horizontal browse: slide left->right within each
+		# row (a finger cannot teleport from a row's right end to the
+		# next row's left end without crossing that row backwards).
+		var counts_b := _fan_row_counts(spec_n2)
+		var row_start_idx := 0
+		for r in counts_b.size():
+			var row_n := int(counts_b[r])
+			_fan_press(slot_centres[row_start_idx],
+				_card_in_hand(1400 + row_start_idx))
+			browse_seq.append(_browse_id)
+			for i in range(row_start_idx + 1, row_start_idx + row_n):
+				var a: Vector2 = slot_centres[i - 1]
+				var b: Vector2 = slot_centres[i]
+				for step in range(1, 9):
+					var pos: Vector2 = a.lerp(b, float(step) / 8.0)
+					_fan_motion(pos + Vector2(0, 2.0 if step % 2 else -2.0),
+						Vector2(300, 0))
+					focus_seq.append(_browse_point_target)
+					browse_seq.append(_browse_id)
+				var settled_id := _browse_id
+				for j in 6:
+					_fan_motion(b + Vector2(6.0 if j % 2 else -6.0, 0),
+						Vector2.ZERO)
+					if _browse_id != settled_id:
+						failures.append("v1.12 boundary jitter flipped browse")
+					browse_seq.append(_browse_id)
+			if String(_drag.get("state", "")) != "browse":
+				failures.append("v1.12 %d-card horizontal drag picked up" % spec_n2)
+			_fan_release(slot_centres[row_start_idx + row_n - 1])
+			focus_seq.append(Vector2.INF) # row break: new gesture
+			row_start_idx += row_n
+		var track_ok := focus_seq.size() > 10
+		for i in range(1, focus_seq.size()):
+			if focus_seq[i] != Vector2.INF and focus_seq[i - 1] != Vector2.INF \
+					and (focus_seq[i] as Vector2).distance_to(focus_seq[i - 1]) > 90.0:
+				track_ok = false
+		if not track_ok:
+			failures.append("v1.12 %d-card browse focus jumped" % spec_n2)
+		var seen_max := -1
+		var oscillated := false
+		for bid in browse_seq:
+			var idx_b := int(bid) - 1400
+			if idx_b < seen_max:
+				oscillated = true
+			seen_max = maxi(seen_max, idx_b)
+		if oscillated:
+			failures.append("v1.12 %d-card browse oscillated (flicker)" % spec_n2)
+		if seen_max != spec_n2 - 1:
+			failures.append("v1.12 %d-card browse did not reach last card" % spec_n2)
+		for c in hand_b:
+			if (_hand_views[c.id] as Object).get_instance_id() \
+					!= view_ids_before[c.id]:
+				failures.append("v1.12 hand views rebuilt during browse")
+				break
+		_peek_anchor_up()
+	# Race guards: stale expiry/double-begin are idempotent no-ops.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	var discard_race: int = engine.state.discard_pile.size()
+	_claim_pid = -1
+	_claim_expired()
+	_steal_pid = -1
+	_steal_expired()
+	_defuse_expired(0)
+	if engine.state.discard_pile.size() != discard_race:
+		failures.append("v1.12 stale timer expiry changed state")
+	# Drag cancelled atomically when a committed action lands mid-drag.
+	_peek_anchor_down()
+	await get_tree().process_frame
+	_fan_press(_card_centre_global(990), _card_in_hand(990))
+	_fan_motion(_card_centre_global(990) + Vector2(0, -60), Vector2(0, -300))
+	if String(_drag.get("state", "")) != "picked":
+		failures.append("v1.12 race setup pickup failed")
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 990})
+	if not _drag.is_empty():
+		failures.append("v1.12 drag survived a committed action")
+	# Viewer change mid-gesture cancels instead of playing blind.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	_peek_anchor_down()
+	await get_tree().process_frame
+	_fan_press(_card_centre_global(990), _card_in_hand(990))
+	viewer_id = 1
+	_fan_motion(_card_centre_global(990) + Vector2(40, 0), Vector2(300, 0))
+	if not _drag.is_empty():
+		failures.append("v1.12 drag survived viewer change")
+	viewer_id = 0
+	_peek_anchor_up()
+	# Previous-player helper skips correctly in play order.
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 1
+	if engine.state.previous_player_id() != 0 \
+			or engine.state.next_player_id() != 2:
+		failures.append("v1.12 previous/next player helper wrong")
+	engine.state.current_pos = 0
+	if engine.state.previous_player_id() != 2:
+		failures.append("v1.12 previous player wrap wrong")
+
 	# --- v1.9 table stage: bar-only pending, coloured circles,
 	# 4s claim (real + bluff), 5s steal give / random on expiry.
 	fast_mode = false # real 3s/4s/5s timers; actions below are instant
