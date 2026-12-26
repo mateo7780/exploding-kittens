@@ -72,7 +72,12 @@ var _pull_card: EKCardView # separated top card following the finger
 var _kitten_overlay: Control
 var _kitten_box: VBoxContainer
 var _kitten_reveal: Dictionary = {} # {player_id, card} public reveal
-const PILE_SIZE := Vector2(176, 246) # v1.5: centre piles enlarged (was 138x193)
+# v1.11 (Hosein): centre piles slightly larger and exactly the same
+# size as a fan card (was 176x246, fan was ~214x300).
+const CARD_SIZE := Vector2(196, 274)
+const PILE_SIZE := CARD_SIZE
+var _draw_anim_from := Vector2.INF # v1.11: where the pulled card was released
+var _last_draw_anim := {} # {from, to} of the last drawn-card flight (smoke)
 var _draw_reveal_active := false # v1.5: drawn card shown privately before pass cover
 var _draw_reveal_for := -1
 # --- v1.7: Peek anchor, Nope freeze, draw suspense, defuse timer,
@@ -485,6 +490,34 @@ func _setup_screenshot_state(state_name: String) -> void:
 				_fan_motion(Vector2(360, 760), Vector2(0, -300))
 				_peek_anchor_up()
 				_refresh()
+		"largehand3":
+			# v1.11: 20-card hand -> three fan rows.
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261226, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			_cover_mode = ""
+			viewer_id = 0
+			var big3: Array = []
+			var types3 := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
+				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
+				EKCard.CAT_CARD, EKCard.CAT_CARD, EKCard.ATTACK,
+				EKCard.SKIP]
+			for i in 20:
+				var t3 := String(types3[i % types3.size()])
+				big3.append(EKCard.new(1201 + i, t3,
+					1 if t3 == EKCard.CAT_CARD else 0))
+			engine.state.player_by_id(0).hand = big3
+			_hand_order[0] = []
+			for i in 20:
+				_hand_order[0].append(1201 + i)
+			_sig_hand = ""
+			_sig_piles = ""
+			_peek_anchor_down()
+			_refresh()
 		"explosion":
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
@@ -876,10 +909,10 @@ func _build_v17_nodes() -> void:
 	_turn_banner.z_index = 360
 	_turn_banner.z_as_relative = false
 	_turn_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_turn_banner.offset_left = -210
-	_turn_banner.offset_right = 210
-	_turn_banner.offset_top = 178
-	_turn_banner.offset_bottom = 240
+	_turn_banner.offset_left = -180
+	_turn_banner.offset_right = 180
+	_turn_banner.offset_top = 164
+	_turn_banner.offset_bottom = 210
 	_turn_banner_label = _label("", 32, true)
 	_turn_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_turn_banner.add_child(_turn_banner_label)
@@ -1179,7 +1212,7 @@ func _build_game() -> void:
 	box.add_child(_status_label)
 
 	_piles_row = HBoxContainer.new()
-	_piles_row.add_theme_constant_override("separation", 26)
+	_piles_row.add_theme_constant_override("separation", 18) # v1.11 small gap
 	_piles_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_child(_piles_row)
 
@@ -1359,11 +1392,9 @@ func _update_seating_preview() -> void:
 		var b: Vector2 = _seat_positions[int(seat_order[1])]
 		var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
 		var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
-		var radius := clampf(minf(pa.distance_to(centre),
-			pb.distance_to(centre)) * 0.78, 90.0, 330.0)
-		_seating_arrow.set_arc(centre, radius,
-			atan2(pa.y - centre.y, pa.x - centre.x),
-			atan2(pb.y - centre.y, pb.x - centre.x), 1)
+		var dir := (pb - pa).normalized()
+		_seating_arrow.set_segment(pa + dir * 115.0, pb - dir * 118.0,
+			centre)
 		_seating_arrow.visible = true
 	if _seating_order_label != null and is_instance_valid(_seating_order_label):
 		var names: Array[String] = []
@@ -1732,11 +1763,10 @@ func _update_table_arrow() -> void:
 	var b: Vector2 = _seat_positions.get(nxt, Vector2(0.5, 0.12))
 	var pa := Vector2(a.x * view_size.x, a.y * view_size.y)
 	var pb := Vector2(b.x * view_size.x, b.y * view_size.y)
-	var radius := clampf(minf(pa.distance_to(centre),
-		pb.distance_to(centre)) * 0.80, 90.0, 340.0)
-	_table_arrow.set_arc(centre, radius,
-		atan2(pa.y - centre.y, pa.x - centre.x),
-		atan2(pb.y - centre.y, pb.x - centre.x), engine.state.direction)
+	# v1.11: exact seat-edge -> seat-edge arrow (profile card is
+	# 250x150, so shorten by ~115px each end); tip touches next seat.
+	var dir := (pb - pa).normalized()
+	_table_arrow.set_segment(pa + dir * 115.0, pb - dir * 118.0, centre)
 	_table_arrow.visible = _table_panel.visible
 
 
@@ -1763,13 +1793,18 @@ func _update_game_arrow() -> void:
 	if pa == Vector2.ZERO or pb == Vector2.ZERO:
 		_game_arrow.visible = false
 		return
-	var centre := Vector2((pa.x + pb.x) * 0.5, maxf(pa.y, pb.y) + 230.0)
-	var radius := pa.distance_to(centre)
-	# Shortest way over the top of the arc between the two panels.
-	var dir := 1 if pb.x >= pa.x else -1
-	_game_arrow.set_arc(centre, radius,
-		atan2(pa.y - centre.y, pa.x - centre.x),
-		atan2(pb.y - centre.y, pb.x - centre.x), dir)
+	# v1.11: panels nearly touch, so the arrow runs along their top
+	# edges: tail on current panel's top centre, tip exactly on the
+	# next panel's top centre, bowed slightly upward.
+	var pa_r: Rect2 = (_player_widgets[current]["panel"] as Control) \
+		.get_global_rect()
+	var pb_r: Rect2 = (_player_widgets[nxt]["panel"] as Control) \
+		.get_global_rect()
+	var from_p := Vector2(pa.x, pa_r.position.y - 4.0)
+	var to_p := Vector2(pb.x, pb_r.position.y - 4.0)
+	var bow := Vector2((pa.x + pb.x) * 0.5,
+		minf(pa_r.position.y, pb_r.position.y) - 64.0)
+	_game_arrow.set_segment(from_p, to_p, bow)
 	_game_arrow.visible = true
 
 
@@ -2238,9 +2273,13 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	_draw_suspense_active = false
 	_suspense_label.visible = false
 	if gen != _generation or engine == null:
+		_clear_pull_card()
+		_draw_anim_from = Vector2.INF
 		return
 	if engine.acting_player_id() != pid or engine.pending_open() \
 			or engine.state.stage != EKGameState.STAGE_NONE:
+		_clear_pull_card()
+		_draw_anim_from = Vector2.INF
 		_drive()
 		return
 	apply_ui_action({"type": "draw_card", "player_id": pid})
@@ -3018,37 +3057,61 @@ func _refresh_piles(view: Dictionary) -> void:
 		return
 	_sig_piles = sig
 	if _pile_widgets.is_empty():
+		# v1.11 (Hosein): piles exactly at the table centre — discard
+		# left, deck right, small gap, nothing else in the row (the
+		# old info column pushed the pair off-centre). Kitten gauge
+		# sits above the deck; an equal-height info block above the
+		# discard keeps both cards level. Both piles are CARD_SIZE,
+		# the same as a fan card.
 		_clear_box(_piles_row)
+		var discard_view := EKCardView.new({}, true, PILE_SIZE)
+		discard_view.rotation_degrees = -4.0
+		var discard_col := VBoxContainer.new()
+		discard_col.add_theme_constant_override("separation", 4)
+		var info_label := _label("", 21, true)
+		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
+		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		discard_col.add_child(info_label)
+		discard_view.disabled = true
+		discard_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		discard_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		discard_col.add_child(discard_view)
+		var discard_caption := _label("", 19, true)
+		discard_col.add_child(discard_caption)
+		_piles_row.add_child(discard_col)
 		var draw_view := EKCardView.new({}, true, PILE_SIZE)
-		var draw_col := _pile_column("دستهٔ کشیدن", draw_view, "")
+		var draw_col := VBoxContainer.new()
+		draw_col.add_theme_constant_override("separation", 4)
+		var gauge_box := VBoxContainer.new()
+		gauge_box.add_theme_constant_override("separation", 4)
+		gauge_box.custom_minimum_size = Vector2(PILE_SIZE.x, 62)
+		# v1.7 kitten-chance gauge (public info, original-style).
+		var gauge_label := _label("", 18, true)
+		gauge_box.add_child(gauge_label)
+		var gauge := ProgressBar.new()
+		gauge.custom_minimum_size = Vector2(PILE_SIZE.x, 22)
+		gauge.show_percentage = false
+		gauge.max_value = 100
+		var track := StyleBoxFlat.new()
+		track.bg_color = Color(1, 1, 1, 0.14)
+		track.set_corner_radius_all(8)
+		gauge.add_theme_stylebox_override("background", track)
+		gauge_box.add_child(gauge)
+		draw_col.add_child(gauge_box)
 		# v1.4: the deck itself is the draw control (pull toward hand).
 		draw_view.disabled = false
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
-		_piles_row.add_child(draw_col)
+		draw_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		draw_view.rotation_degrees = 2.0 # v1.7 natural pile tilt
-		var discard_view := EKCardView.new({}, true, PILE_SIZE)
-		discard_view.rotation_degrees = -4.0
-		var discard_col := _pile_column("دورریز", discard_view, "")
-		_piles_row.add_child(discard_col)
-		var info_col := VBoxContainer.new()
-		info_col.add_theme_constant_override("separation", 6)
-		var info_label := _label("", 21, true)
-		info_label.custom_minimum_size = Vector2(150, 0)
-		info_col.add_child(info_label)
-		# v1.7 kitten-chance gauge (public info, original-style).
-		var gauge_label := _label("", 20, true)
-		info_col.add_child(gauge_label)
-		var gauge := ProgressBar.new()
-		gauge.custom_minimum_size = Vector2(150, 22)
-		gauge.show_percentage = false
-		gauge.max_value = 100
-		info_col.add_child(gauge)
-		_piles_row.add_child(info_col)
+		draw_col.add_child(draw_view)
+		var draw_caption := _label("", 19, true)
+		draw_col.add_child(draw_caption)
+		_piles_row.add_child(draw_col)
 		_pile_widgets = {
 			"draw_view": draw_view,
-			"draw_caption": draw_col.get_child(1),
+			"draw_caption": draw_caption,
 			"discard_view": discard_view,
-			"discard_caption": discard_col.get_child(1),
+			"discard_caption": discard_caption,
 			"info": info_label, "gauge_label": gauge_label,
 			"gauge": gauge, "texts": {},
 		}
@@ -3075,7 +3138,7 @@ func _refresh_piles(view: Dictionary) -> void:
 	if texts.get("info") != info:
 		texts["info"] = info
 		(_pile_widgets["info"] as Label).text = info
-	var gauge_text := "🎲 شانس گربه\n٪%s (%s از %s)" % [
+	var gauge_text := "🎲 شانس گربه ٪%s (%s از %s)" % [
 		fa_num(int(chance["percent"])), fa_num(int(chance["kittens"])),
 		fa_num(int(chance["deck"]))]
 	if texts.get("gauge") != gauge_text:
@@ -3215,59 +3278,101 @@ func _refresh_hand(view: Dictionary) -> void:
 ## of the screen. Computes target transforms; _process lerps cards to
 ## them, so neighbours part smoothly around a dragged card's live
 ## reorder slot and everything settles softly on release.
+## v1.11 (Hosein): large hands go two-row instead of shrinking into
+## one unreadable strip; a third row only when the hand is very big.
+## <=8 cards: 1 row, 9-16: 2 rows, >16: 3 rows.
+func _fan_rows(n: int) -> int:
+	if n <= 8:
+		return 1
+	if n <= 16:
+		return 2
+	return 3
+
+
+## Cards per row, balanced; earlier rows (top) fill first.
+func _fan_row_counts(n: int) -> Array:
+	var rows := _fan_rows(n)
+	var counts: Array = []
+	var left := n
+	for r in rows:
+		var c := int(ceil(float(left) / float(rows - r)))
+		counts.append(c)
+		left -= c
+	return counts
+
+
 func _fan_card_size() -> Vector2:
-	var h := 300.0
-	if _hand_box != null and _hand_box.size.y > 100.0:
-		h = clampf(_hand_box.size.y * 0.94, 230.0, 330.0)
-	# v1.8 large hand: shrink cards as the hand grows so every card
-	# keeps a readable, draggable strip (14 cards -> ~200px tall,
-	# ~42px spacing) instead of overflowing off both edges.
 	var n := 0
 	if engine != null and viewer_id >= 0:
 		n = engine.state.player_by_id(viewer_id).hand.size()
-	if n > 8:
-		h = minf(h, clampf(2700.0 / float(n), 198.0, 300.0))
+	var rows := _fan_rows(maxi(n, 1))
+	if rows == 1:
+		return CARD_SIZE
+	var box_h := 380.0
+	if _hand_box != null and _hand_box.size.y > 100.0:
+		box_h = _hand_box.size.y
+	# Rows overlap by ~48% of card height; fit the whole stack.
+	var h := box_h / (1.0 + 0.52 * float(rows - 1))
+	h = clampf(h, 168.0, CARD_SIZE.y)
 	return Vector2(h * 0.714, h)
 
 
 func _layout_fan() -> void:
 	if _hand_box == null or viewer_id < 0:
 		return
+	# Only the current hand's views: stale views queue_freed during a
+	# refresh are still children this frame and must not inflate the
+	# row count (v1.11 two-row layout exposed this).
 	var cards: Array = []
-	for child in _hand_box.get_children():
-		if child is EKCardView:
-			cards.append(child)
+	for cid in _hand_order.get(viewer_id, []):
+		var cv0 = _hand_views.get(int(cid))
+		if cv0 != null and is_instance_valid(cv0) \
+				and cv0.get_parent() == _hand_box:
+			cards.append(cv0)
 	var n := cards.size()
 	if n == 0:
 		return
 	var width := _hand_box.size.x
 	if width < 100.0:
 		width = 684.0
+	# v1.11: keep edge cards clear of the thumb-anchor strips.
+	var inset := 84.0 if _peek_required() else 24.0
+	width -= inset * 2.0
 	var box_h := _hand_box.size.y
 	if box_h < 100.0:
-		box_h = 320.0
+		box_h = 380.0
 	var card_size := _fan_card_size()
+	var counts := _fan_row_counts(n)
+	var rows := counts.size()
+	var max_row := 0
+	for c in counts:
+		max_row = maxi(max_row, int(c))
 	var spacing := card_size.x * 0.62
-	if n > 1:
-		spacing = minf(spacing, (width - card_size.x - 8.0) / float(n - 1))
-		spacing = maxf(spacing, 30.0)
-	var total := card_size.x + spacing * float(n - 1)
-	# Centred, and the browse offset can never push the fan off-screen.
-	var max_offset := maxf(0.0, (width - total) * 0.5)
+	if max_row > 1:
+		spacing = minf(spacing,
+			(width - card_size.x - 8.0) / float(max_row - 1))
+		spacing = maxf(spacing, 34.0)
+	# Row geometry: bottom row sits at the box bottom, upper rows
+	# step up by 52% of card height so their faces stay readable.
+	var row_step := card_size.y * 0.52
+	var bottom_y := box_h - card_size.y - 16.0
+	# Browse offset can never push the widest row off-screen.
+	var widest := card_size.x + spacing * float(maxi(max_row - 1, 0))
+	var max_offset := maxf(0.0, (width - widest) * 0.5)
 	_fan_offset = clampf(_fan_offset, -max_offset, max_offset)
-	var start_x := (width - total) * 0.5 + _fan_offset
-	var base_y := box_h - card_size.y - 6.0
-	var mid := float(n - 1) * 0.5
-	# v1.4 states: browsing enlarges the card under the finger (nothing
-	# attaches); only a picked-up card follows the finger, and while it
-	# is over the hand the neighbours part around its preview slot.
-	# The order itself is committed only on release in the hand area.
 	var picked := not _drag.is_empty() \
 		and String(_drag.get("state", "")) == "picked"
 	var drag_cid := int(_drag.get("card_id", -1)) if picked else -1
 	var orig_idx := int(_drag.get("orig_idx", -1)) if picked else -1
 	var insert_idx := int(_drag.get("insert_idx", -1)) if picked else -1
 	var partner_id := int(_drag.get("partner_id", -1)) if picked else -1
+	# Slot -> (row, col) lookup for the current row counts.
+	var slot_row: Array = []
+	var slot_col: Array = []
+	for r in rows:
+		for c in int(counts[r]):
+			slot_row.append(r)
+			slot_col.append(c)
 	for i in n:
 		var cv: EKCardView = cards[i]
 		var cid := int(cv.card.get("id", -1))
@@ -3278,17 +3383,26 @@ func _layout_fan() -> void:
 			slot = i - (1 if i > orig_idx else 0)
 			if slot >= insert_idx:
 				slot += 1 # gap opens at the preview slot
-		var x := start_x + spacing * float(slot)
-		var t := (float(slot) - mid) / maxf(1.0, mid)
+		slot = clampi(slot, 0, n - 1)
+		var row := int(slot_row[slot])
+		var col := int(slot_col[slot])
+		var row_n := int(counts[row])
+		var row_total := card_size.x + spacing * float(maxi(row_n - 1, 0))
+		var start_x := inset + (width - row_total) * 0.5 + _fan_offset
+		var x := start_x + spacing * float(col)
+		var mid := float(row_n - 1) * 0.5
+		var t := (float(col) - mid) / maxf(1.0, mid)
+		var y := bottom_y - row_step * float(rows - 1 - row)
 		var selected := cid in selected_ids
 		var browsing := cid == _browse_id and not picked
 		var partner := cid == partner_id
 		var lift := 0.0
 		var scale_v := Vector2.ONE
-		var z := i
+		# Lower rows draw above upper rows; browse/pickup above all.
+		var z := row * 40 + col
 		if browsing:
-			lift = 52.0 if n <= 8 else 72.0
-			var bs := 1.20 if n <= 8 else 1.42
+			lift = 52.0 if rows == 1 else 42.0
+			var bs := 1.20 if rows == 1 else 1.22
 			scale_v = Vector2(bs, bs)
 			z = 150
 		elif partner:
@@ -3299,15 +3413,21 @@ func _layout_fan() -> void:
 			lift = 40.0
 			scale_v = Vector2(1.14, 1.14)
 			z = 100
-		var pos := Vector2(x, base_y + absf(t) * 20.0 - lift)
+		var pos := Vector2(x, y + absf(t) * 6.0 - lift)
+		if browsing:
+			# Keep the enlarged card fully on screen.
+			var bw := card_size.x * scale_v.x
+			pos.x = clampf(pos.x, inset - 40.0,
+				inset + width - bw + 40.0)
+		cv.custom_minimum_size = card_size
 		cv.size = card_size
 		cv.pivot_offset = Vector2(card_size.x * 0.5, card_size.y)
 		_fan_targets[cid] = {"pos": pos,
-			"rot": 0.0 if browsing else t * 11.0,
-			"scale": scale_v, "z": z}
+			"rot": 0.0 if browsing else t * 8.0,
+			"scale": scale_v, "z": z, "row": row}
 		if cv.position == Vector2.ZERO:
 			cv.position = pos
-			cv.rotation_degrees = t * 11.0
+			cv.rotation_degrees = t * 8.0
 		cv.z_index = z
 
 
@@ -3998,9 +4118,11 @@ func _card_centre_global(cid: int) -> Vector2:
 
 
 func _card_under_finger(pos: Vector2) -> Dictionary:
-	# Topmost fan card whose rect contains the point (highest z wins);
-	# fall back to nearest centre within the hand band so sliding
-	# between overlapping cards still browses smoothly.
+	# Fan card whose rect contains the point with nearest centre
+	# (the visible strip belongs to that card even under overlap);
+	# fall back
+	# to nearest centre within the hand band so sliding between
+	# overlapping cards/rows still browses smoothly.
 	var best: Dictionary = {}
 	var best_d := 1e9
 	var nearest: Dictionary = {}
@@ -4010,7 +4132,7 @@ func _card_under_finger(pos: Vector2) -> Dictionary:
 		if cv == null or not is_instance_valid(cv) or not cv.visible:
 			continue
 		var rect: Rect2 = (cv as Control).get_global_rect()
-		var d := absf(rect.get_center().x - pos.x)
+		var d := rect.get_center().distance_to(pos)
 		if rect.has_point(pos) and d < best_d:
 			best_d = d
 			best = _card_in_hand(int(cid))
@@ -4082,17 +4204,45 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	_drag["tilt"] = clampf(velocity.x * 0.012, -18.0, 18.0)
 	var order: Array = _hand_order.get(viewer_id, [])
 	if order.size() > 1:
+		# v1.11 row-aware preview slot: row from finger height,
+		# column from finger x within that row.
 		var width := _hand_box.size.x
 		if width < 100.0:
 			width = 684.0
+		var inset := 84.0 if _peek_required() else 24.0
+		width -= inset * 2.0
+		var box_h := _hand_box.size.y
+		if box_h < 100.0:
+			box_h = 380.0
+		var counts := _fan_row_counts(order.size())
+		var rows := counts.size()
+		var max_row := 0
+		for c in counts:
+			max_row = maxi(max_row, int(c))
 		var spacing := minf(card_size.x * 0.62,
-			(width - card_size.x - 8.0) / float(order.size() - 1))
-		spacing = maxf(spacing, 30.0)
-		var total := card_size.x + spacing * float(order.size() - 1)
-		var start_x := (width - total) * 0.5
-		var local_x := pos.x - hand_global.x
-		_drag["insert_idx"] = clampi(int(round(
-			(local_x - start_x - card_size.x * 0.5) / spacing)),
+			(width - card_size.x - 8.0) / float(maxi(max_row - 1, 1)))
+		spacing = maxf(spacing, 34.0)
+		var row_step := card_size.y * 0.52
+		var bottom_y := box_h - card_size.y - 16.0
+		var local := pos - hand_global
+		var row := rows - 1
+		var best_dy := 1e9
+		for r in rows:
+			var cy := bottom_y - row_step * float(rows - 1 - r) \
+				+ card_size.y * 0.5
+			if absf(local.y - cy) < best_dy:
+				best_dy = absf(local.y - cy)
+				row = r
+		var row_n := int(counts[row])
+		var row_total := card_size.x + spacing * float(maxi(row_n - 1, 0))
+		var start_x := inset + (width - row_total) * 0.5
+		var col := clampi(int(round(
+			(local.x - start_x - card_size.x * 0.5) / spacing)),
+			0, maxi(row_n - 1, 0))
+		var row_start := 0
+		for r in row:
+			row_start += int(counts[r])
+		_drag["insert_idx"] = clampi(row_start + col,
 			0, order.size() - 1)
 	_layout_fan()
 
@@ -4332,7 +4482,14 @@ func _deck_release(pos: Vector2) -> void:
 	if _pile_widgets.has("draw_view"):
 		(_pile_widgets["draw_view"] as Control).modulate = Color.WHITE
 	if pulled >= DRAW_PULL_THRESHOLD or tapped:
-		_clear_pull_card()
+		# v1.11 (Hosein): the pulled card must fly straight from
+		# where the finger released it into the hand — it used to
+		# vanish, reappear on the deck, then fly. Keep it in place
+		# through the suspense beat; the flip starts from here.
+		if _pull_card != null and is_instance_valid(_pull_card):
+			_draw_anim_from = _pull_card.position
+		else:
+			_draw_anim_from = _deck_global_rect().position
 		_commit_draw_with_suspense(viewer_id) # v1.7 suspense beat
 	else:
 		# Released early: the card snaps back onto the deck, no draw.
@@ -4356,18 +4513,31 @@ func _clear_pull_card() -> void:
 ## private view (viewer == drawer), flipping over as it lands in hand.
 func _animate_drawn_flip(card: Dictionary) -> void:
 	if card.is_empty() or not _game_panel.visible:
+		_clear_pull_card()
+		_draw_anim_from = Vector2.INF
 		return
 	var rect := _deck_global_rect()
+	# v1.11: start exactly where the pull was released (never back
+	# on the deck), end at the drawn card's own fan slot in hand.
+	var start := rect.position
+	if _draw_anim_from != Vector2.INF:
+		start = _draw_anim_from
+	_draw_anim_from = Vector2.INF
+	_clear_pull_card()
+	var hand_rect := _hand_box.get_global_rect()
+	var dest := Vector2(hand_rect.get_center().x - rect.size.x * 0.5,
+		hand_rect.position.y + 30.0)
+	var cid := int(card.get("id", -1))
+	if _fan_targets.has(cid):
+		dest = hand_rect.position + (_fan_targets[cid]["pos"] as Vector2)
+	_last_draw_anim = {"from": start, "to": dest}
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 1100 # above overlays: drawer must see the face
 	view.z_as_relative = false
-	view.position = rect.position
+	view.position = start
 	view.pivot_offset = rect.size * 0.5
 	add_child(view)
-	var hand_rect := _hand_box.get_global_rect()
-	var dest := Vector2(hand_rect.get_center().x - rect.size.x * 0.5,
-		hand_rect.position.y + 30.0)
 	var dur := 0.05 if fast_mode else 0.45
 	var tw := create_tween()
 	tw.tween_property(view, "position", dest, dur) \
@@ -4788,6 +4958,8 @@ func _drain_events_to_log() -> void:
 			_pending_explosion = {"player_id":
 				int(event.get("player_id", -1))}
 		if String(event.get("type", "")) == "kitten_drawn":
+			_clear_pull_card()
+			_draw_anim_from = Vector2.INF
 			_show_kitten_reveal(int(event.get("player_id", -1)),
 				event.get("card", {}))
 		elif String(event.get("type", "")) == "card_drawn" \
@@ -5052,7 +5224,7 @@ func run_smoke() -> bool:
 	_fan_motion(_card_centre_global(953) + Vector2(0, -60),
 		Vector2(0, -300))
 	if String(_drag.get("state", "")) != "picked":
-		failures.append("v1.5 pull-up pickup failed")
+		failures.append("v1.5 pull-up pickup failed drag=%s browse=%d" % [str(_drag), _browse_id])
 	if int(_drag.get("partner_id", -1)) != 954 or _pair_ghost == null:
 		failures.append("v1.4 cat-pair ghost missing")
 	_fan_motion(_play_zone_rect().get_center(), Vector2(0, -300))
@@ -5452,6 +5624,101 @@ func run_smoke() -> bool:
 			and not engine.pending_open():
 		failures.append("v1.8 large-hand drop on discard did not play")
 	touch.call(0, anchor_pos, false)
+	# --- v1.11: exact arrow, centred piles, fan rows, draw flight.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	# Piles: deck right, discard left, pair centred, fan-card size,
+	# gauge above the deck.
+	var deck_r := _deck_global_rect()
+	var disc_r := _discard_global_rect()
+	var vp_c := get_viewport_rect().size.x * 0.5
+	if deck_r.get_center().x <= disc_r.get_center().x:
+		failures.append("v1.11 deck is not right of discard")
+	var pair_c := (disc_r.position.x + deck_r.end.x) * 0.5
+	if absf(pair_c - vp_c) > 8.0:
+		failures.append("v1.11 piles not centred: pair %f vs vp %f"
+			% [pair_c, vp_c])
+	if (_pile_widgets["draw_view"] as Control).size != CARD_SIZE \
+			or (_pile_widgets["discard_view"] as Control).size \
+			!= CARD_SIZE:
+		failures.append("v1.11 pile size != fan card size: %s %s"
+			% [(_pile_widgets["draw_view"] as Control).size,
+			(_pile_widgets["discard_view"] as Control).size])
+	if _fan_card_size() != CARD_SIZE:
+		failures.append("v1.11 fan card size changed: %s" % _fan_card_size())
+	var gauge_r: Rect2 = (_pile_widgets["gauge"] as Control) \
+		.get_global_rect()
+	if gauge_r.end.y > deck_r.position.y + 4.0 \
+			or absf(gauge_r.get_center().x - deck_r.get_center().x) > 8.0:
+		failures.append("v1.11 gauge not above deck: %s vs %s"
+			% [gauge_r, deck_r])
+	if absf(deck_r.get_center().y - disc_r.get_center().y) > 6.0:
+		failures.append("v1.11 piles not level")
+	# Arrow: tip lands on next player's panel edge, tail at current.
+	_update_game_arrow()
+	var cur_pid := engine.state.current_player_id()
+	var nxt_pid := engine.state.next_player_id()
+	if not _game_arrow.segment_mode or not _game_arrow.visible:
+		failures.append("v1.11 game arrow not in segment mode")
+	else:
+		var pa_c: Vector2 = (_player_widgets[cur_pid]["panel"]
+			as Control).get_global_rect().get_center()
+		var pb_c: Vector2 = (_player_widgets[nxt_pid]["panel"]
+			as Control).get_global_rect().get_center()
+		var seg_dir := (_game_arrow.seg_to - _game_arrow.seg_from) \
+			.normalized()
+		if seg_dir.dot((pb_c - pa_c).normalized()) < 0.95:
+			failures.append("v1.11 arrow does not point at next player")
+		if _game_arrow.seg_to.distance_to(pb_c) > 95.0:
+			failures.append("v1.11 arrow tip far from next seat: %f"
+				% _game_arrow.seg_to.distance_to(pb_c))
+		if _game_arrow.seg_from.distance_to(pa_c) > 95.0:
+			failures.append("v1.11 arrow tail far from current seat")
+	# Fan rows: 8->1, 14->2, 20->3, targets carry their row.
+	if _fan_rows(8) != 1 or _fan_rows(14) != 2 or _fan_rows(20) != 3:
+		failures.append("v1.11 fan row counts wrong")
+	for spec_n in [14, 20]:
+		setup_peek_game.call()
+		var hand_n: Array = []
+		for i in spec_n:
+			hand_n.append(EKCard.new(1300 + i, EKCard.SKIP, 0))
+		engine.state.player_by_id(0).hand = hand_n
+		_hand_order[0] = []
+		for c in hand_n:
+			_hand_order[0].append(c.id)
+		_sig_hand = ""
+		_refresh()
+		await get_tree().process_frame
+		var rows_seen := {}
+		for c in hand_n:
+			rows_seen[int(_fan_targets[c.id].get("row", -1))] = true
+		if rows_seen.size() != _fan_rows(spec_n):
+			failures.append("v1.11 %d-card hand rows %s"
+				% [spec_n, str(rows_seen.keys())])
+	# Draw flight: starts at release point below deck, ends in hand.
+	setup_peek_game.call()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_last_draw_anim = {}
+	var deck_c2 := _deck_global_rect().get_center()
+	_deck_press(deck_c2)
+	_deck_motion(deck_c2 + Vector2(0, DRAW_PULL_THRESHOLD + 60.0))
+	_deck_release(deck_c2 + Vector2(0, DRAW_PULL_THRESHOLD + 60.0))
+	if _pull_card == null:
+		failures.append("v1.11 pulled card vanished on release")
+	await get_tree().create_timer(0.25).timeout
+	if _last_draw_anim.is_empty():
+		failures.append("v1.11 draw flight not recorded")
+	else:
+		var from_p: Vector2 = _last_draw_anim["from"]
+		var to_p: Vector2 = _last_draw_anim["to"]
+		if from_p.y < _deck_global_rect().position.y + 80.0:
+			failures.append("v1.11 draw flight restarted at deck: %s"
+				% from_p)
+		if not _hand_box.get_global_rect().grow(60.0).has_point(to_p):
+			failures.append("v1.11 draw flight does not end in hand: %s"
+				% to_p)
 	# --- v1.9 table stage: bar-only pending, coloured circles,
 	# 4s claim (real + bluff), 5s steal give / random on expiry.
 	fast_mode = false # real 3s/4s/5s timers; actions below are instant
