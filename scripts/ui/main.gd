@@ -402,6 +402,19 @@ func _take_screenshot(path: String) -> void:
 ## skip, cat pair, favor, nope, defuse, shuffle), then drive the real
 ## gesture functions so the picture shows the actual interaction state.
 func _setup_screenshot_state(state_name: String) -> void:
+	if state_name == "allbots":
+		# v1.26 Hosein: all five seats AI exactly as selected —
+		# spectator table, no hand open, bots playing by themselves.
+		fast_mode = false
+		start_game([
+			{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۱", "avatar": 0},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+			{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۳", "avatar": 2},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۴", "avatar": 3},
+			{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۵", "avatar": 4},
+		], 20261227, PENDING_WINDOW_MS, "table", [0, 1, 2, 3, 4])
+		await get_tree().create_timer(2.2).timeout
+		return
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "حسین"},
 		{"kind": "ai", "difficulty": "medium", "name": "ربات ۱"},
@@ -1027,7 +1040,7 @@ func fa_num(n: int) -> String:
 
 func is_human(pid: int) -> bool:
 	return pid >= 0 and pid < configs.size() \
-		and String(configs[pid].get("kind", "human")) == "human"
+		and String(configs[pid].get("kind", "")) == "human"
 
 
 func human_count() -> int:
@@ -1639,17 +1652,10 @@ func _menu_configs() -> Array:
 
 
 func _start_from_menu() -> void:
-	# v1.13: table mode only; seat kinds (human/bot+difficulty)
-	# are kept exactly as chosen. At least one human must play.
-	var cfgs := _menu_configs()
-	var humans := 0
-	for c in cfgs:
-		if String(c["kind"]) == "human":
-			humans += 1
-	if humans == 0 and not cfgs.is_empty():
-		cfgs[0] = {"kind": "human", "difficulty": "",
-			"name": cfgs[0]["name"]}
-	_show_seating(cfgs)
+	# v1.26 (Hosein): every seat selection is respected EXACTLY.
+	# All-AI is a valid spectator game; seat 1 is never forced
+	# human (that opened its hand and stalled the bots' game).
+	_show_seating(_menu_configs())
 
 
 func _table_demo_configs() -> Array:
@@ -2096,7 +2102,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	box.add_theme_constant_override("separation", 0)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
-	var is_bot := String(configs[pid].get("kind", "human")) != "human"
+	var is_bot := String(configs[pid].get("kind", "")) != "human"
 	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 27, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(name_label)
@@ -2387,6 +2393,8 @@ func _update_game_arrow() -> void:
 ## Private view of one player (table mode pickup): hand behind
 ## their thumb zone, brief turn banner, no blocking window.
 func _enter_private_view(pid: int) -> void:
+	if pid < 0 or not is_human(pid):
+		return # v1.26: a bot hand is never opened on screen
 	table_public = false
 	_picked_up_for = pid
 	viewer_id = pid
@@ -2429,6 +2437,11 @@ func _return_to_table() -> void:
 ## the legality check is secret and a bluff tap changes nothing.
 ## Returns true only if a real Nope was played (internal/tests).
 func press_nope_button(pid: int) -> bool:
+	# v1.26: only a human seat's own circle answers a tap. In an
+	# all-bot spectator game taps on bot circles do nothing —
+	# bots Nope through _schedule_bot_nopes, never via the screen.
+	if pid < 0 or pid >= configs.size() or not is_human(pid):
+		return false
 	_nope_pulse_count += 1
 	_click()
 	var btn: Button = null
@@ -8805,6 +8818,77 @@ func run_smoke() -> bool:
 	# Illegal AI action is rejected by the legal-move guard.
 	if _is_legal_action(1, {"type": "play_card", "player_id": 1, "card_id": 999999}):
 		failures.append("v1.25 illegal AI action passed guard")
+	# v1.26 (Hosein): all-AI selection respected exactly — seat 1
+	# is NOT forced human; spectator game plays itself to the end
+	# (nope/defuse/favor/steal included), no hand ever opens.
+	# v1.26 regression: EVERY seat-kind combination (2-5 players,
+	# human/easy/medium/hard per seat) survives menu -> configs
+	# exactly; no seat is ever rewritten to human.
+	_show_menu()
+	for count126 in range(2, 6):
+		_count_option.selected = count126 - 2
+		var combos126 := 1
+		for _i in count126:
+			combos126 *= 4
+		for combo126 in combos126:
+			var rest126 := combo126
+			for seat126 in 5:
+				_slot_kinds[seat126] = rest126 % 4
+				rest126 /= 4
+			var cfgs126 := _menu_configs()
+			if cfgs126.size() != count126:
+				failures.append("v1.26 combo size count=%d" % count126)
+				break
+			for seat126 in count126:
+				var want126: Dictionary = KIND_VALUES[_slot_kinds[seat126]]
+				if String(cfgs126[seat126].get("kind", "")) != String(want126["kind"]) \
+						or String(cfgs126[seat126].get("difficulty", "")) != String(want126["difficulty"]):
+					failures.append("v1.26 combo rewritten count=%d combo=%d seat=%d" % [count126, combo126, seat126])
+					break
+	_count_option.selected = 3 # 5 players
+	_slot_kinds = [1, 2, 1, 2, 3] # easy/medium/easy/medium/hard
+	_start_from_menu()
+	if human_count() != 0 or String(configs[0].get("kind", "")) != "ai" \
+			or String(configs[0].get("difficulty", "")) != "easy":
+		failures.append("v1.26 all-AI menu selection not respected: %s" % str(configs))
+	if not _seating_panel.visible:
+		failures.append("v1.26 all-AI seating not shown")
+	var allbot_cfgs := configs.duplicate(true)
+	for game126 in [[allbot_cfgs, 20261227], [[
+			{"kind": "ai", "difficulty": "easy", "name": "الف"},
+			{"kind": "ai", "difficulty": "hard", "name": "ب"}], 777], [[
+			{"kind": "ai", "difficulty": "medium", "name": "الف"},
+			{"kind": "ai", "difficulty": "medium", "name": "ب"},
+			{"kind": "ai", "difficulty": "hard", "name": "ج"}], 31337]]:
+		start_game(game126[0], int(game126[1]), 400, "table")
+		await get_tree().process_frame
+		if human_count() != 0 or viewer_id != -1 or not table_public \
+				or _game_panel.visible or not _table_panel.visible:
+			failures.append("v1.26 spectator view wrong viewer=%d public=%s" % [viewer_id, str(table_public)])
+		for pid126 in configs.size():
+			if press_nope_button(pid126):
+				failures.append("v1.26 spectator tap acted for bot %d" % pid126)
+		var steps126 := 0
+		var pending_sig126 := ""
+		while engine.state.phase != EKGameState.PHASE_GAME_OVER and steps126 < 6000:
+			steps126 += 1
+			if viewer_id != -1 or _game_panel.visible:
+				failures.append("v1.26 bot hand opened viewer=%d" % viewer_id)
+				break
+			if engine.pending_open():
+				var sig126 := _pending_signature()
+				if sig126 != pending_sig126:
+					pending_sig126 = sig126
+					await get_tree().create_timer(0.09).timeout # bot Nope chance
+				else:
+					engine.advance_time(10000)
+					_drain_events_to_log()
+					_refresh()
+					_drive()
+			await get_tree().create_timer(0.01).timeout
+		if engine.state.phase != EKGameState.PHASE_GAME_OVER \
+				or engine.state.winner_id < 0:
+			failures.append("v1.26 all-bot game did not finish steps=%d stage=%s" % [steps126, engine.state.stage])
 	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"

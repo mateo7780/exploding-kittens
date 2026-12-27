@@ -527,3 +527,28 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.25.apk` (30,592,540 bytes), sha256
   c5b6fcd8f7c5efaffb08ac0b9bf9454caef47a64e86ea455cb787fba2c137c7e.
   On-phone test pending Hosein's report.
+
+## v1.26 — all-bot spectator game (seat selection respected exactly)
+- Root cause (Hosein screenshots): he set every seat to AI, but
+  `_start_from_menu()` enforced "at least one human" and silently
+  rewrote seat 1 to human (dropping its avatar too), so its hand
+  opened and the bots' game stalled waiting for a human who was
+  never chosen.
+- Fix (principled, no workaround): the forced-human gate is gone;
+  every seat selection is respected exactly and all-AI is a valid
+  spectator game — public table only, viewer nobody, no hand ever
+  opens, bots play to completion incl. Nope/defuse/Favor/steal.
+  Taps on bot «نه!» circles do nothing (bots Nope themselves);
+  a bot hand can never enter the private view; `is_human` no
+  longer defaults a missing kind to human.
+- Regression: smoke checks every seat-kind combination for 2-5
+  players (human/easy/medium/hard per seat, 1360 combos) survives
+  menu -> configs exactly, plus three full all-bot games (5/2/3
+  players) finishing with a winner and no hand opened.
+- Tests: core 444, AI 881, table 60, UI smoke PASS. Screenshots
+  screenshots/v126/allbots{,-tall}.png judged (spectator table,
+  bots mid-Nope-window, no hand; emoji tofu in Xvfb only).
+- Android v1.26 (code 27), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.26.apk` (30,596,636 bytes), sha256
+  729b4acc5aa4ea9f038d894150c7dffdfad4f38543b009387f0de2babed6dfca.
+  On-phone test pending Hosein's report.
