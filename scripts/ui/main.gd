@@ -66,7 +66,7 @@ var _avatar_picker_overlay: Control # v1.20 long-press avatar picker
 var _avatar_picker_box: VBoxContainer
 var _slot_avatar_views: Array = []
 var _long_press: Dictionary = {}
-const AVATAR_NAMES := ["تاکو", "هندونه", "رنگین‌کمان", "سیب‌زمینی", "ریشو", "دزد دریایی", "فضانورد", "تاج‌دار", "نینجا", "جادوگر"]
+const AVATAR_NAMES := EKCharacters.NAMES_FA # v1.31 five approved characters
 var _settings_box: VBoxContainer
 var _sound_toggle_btn: Button
 var _seating_arrow: EKTurnArrow
@@ -242,7 +242,7 @@ var _menu_panel: Control
 var _count_option: OptionButton
 var _slots_box: VBoxContainer
 var _slot_kinds: Array[int] = [0, 2, 1, 2, 3] # index into KIND_VALUES
-var _slot_avatars: Array[int] = [0, 1, 2, 3, 4] # v1.19 ten cats, tap to cycle
+var _slot_avatars: Array[int] = [0, 1, 2, 3, 4] # v1.31 Fuse/Luna/Miso/Bramble/Zora, tap to cycle
 var _slot_names: Array[String] = ["بازیکن ۱", "بازیکن ۲", "بازیکن ۳",
 	"بازیکن ۴", "بازیکن ۵"]
 # --- game nodes
@@ -319,10 +319,10 @@ func _ready() -> void:
 	elif _arg_value(args, "--screenshot-seating=") != "":
 		fast_mode = true
 		_show_seating([
-			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
-			{"kind": "human", "difficulty": "", "name": "سارا", "avatar": 7},
-			{"kind": "human", "difficulty": "", "name": "علی", "avatar": 5},
-			{"kind": "human", "difficulty": "", "name": "مریم", "avatar": 6},
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+			{"kind": "human", "difficulty": "", "name": "سارا", "avatar": 1},
+			{"kind": "human", "difficulty": "", "name": "علی", "avatar": 2},
+			{"kind": "human", "difficulty": "", "name": "مریم", "avatar": 3},
 		])
 		await get_tree().create_timer(0.6).timeout
 		await _take_screenshot(_arg_value(args, "--screenshot-seating="))
@@ -646,7 +646,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"gaugehot", "gaugelow", "gaugemid":
 			# v1.20 five players, top avatars + unified dynamite gauge.
 			start_game([
-				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 9},
+				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
 				{"kind": "human", "difficulty": "", "name": "سامان", "avatar": 1},
 				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۳", "avatar": 2},
 				{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۴", "avatar": 3},
@@ -675,6 +675,14 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"avatarpicker":
 			_show_menu()
 			_open_avatar_picker(0)
+		"result":
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+			], 20261231, PENDING_WINDOW_MS, "table", [0, 1])
+			engine.state.phase = EKGameState.PHASE_GAME_OVER
+			engine.state.winner_id = 0
+			_refresh()
 		"largehand":
 			# v1.8: 14-card hand, peek anchor held, browsing middle.
 			start_game([
@@ -1557,14 +1565,6 @@ func _build_menu() -> void:
 	box.add_child(_label("🐱💥", 72))
 	box.add_child(_label("Exploding Cats", 54, true))
 	box.add_child(_label("گربه‌های انفجاری — بازی کارتی آفلاین", 28, true))
-	# v1.19: ten avatars in two rows of five.
-	for row_i in 2:
-		var avatar_strip := HBoxContainer.new()
-		avatar_strip.alignment = BoxContainer.ALIGNMENT_CENTER
-		avatar_strip.add_theme_constant_override("separation", 8)
-		for ci in range(row_i * 5, row_i * 5 + 5):
-			avatar_strip.add_child(EKCatAvatar.new(ci, Vector2(92, 92)))
-		box.add_child(avatar_strip)
 	box.add_child(_label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", 22))
 
 	var count_row := HBoxContainer.new()
@@ -1638,7 +1638,7 @@ func _rebuild_slots() -> void:
 	for i in count:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
-		# v1.19: tap avatar to cycle ten cats (duplicates allowed).
+		# v1.31: tap avatar to cycle five characters (duplicates allowed).
 		var av_btn := Button.new()
 		av_btn.custom_minimum_size = Vector2(84, 84)
 		av_btn.tooltip_text = "انتخاب آواتار — نگه دار"
@@ -1648,7 +1648,7 @@ func _rebuild_slots() -> void:
 		av_btn.add_child(av)
 		_slot_avatar_views.append(av)
 		var av_idx := i
-		# v1.20: tap cycles, LONG-PRESS opens the 10-avatar picker.
+		# v1.20: tap cycles, LONG-PRESS opens the character picker.
 		av_btn.gui_input.connect(_on_slot_avatar_input.bind(av_idx))
 		row.add_child(av_btn)
 		var name_edit := LineEdit.new()
@@ -1702,7 +1702,7 @@ func _on_slot_avatar_input(event: InputEvent, idx: int) -> void:
 
 
 func _pick_avatar(idx: int, avatar: int, close_picker := true) -> void:
-	_slot_avatars[idx] = avatar % EKCatAvatar.AVATAR_COUNT
+	_slot_avatars[idx] = EKCharacters.migrate(avatar) # v1.31 old 5..9 fold in
 	if idx >= 0 and idx < _slot_avatar_views.size() \
 			and is_instance_valid(_slot_avatar_views[idx]):
 		(_slot_avatar_views[idx] as EKCatAvatar).set_state(
@@ -1718,28 +1718,46 @@ func _open_avatar_picker(idx: int) -> void:
 	_avatar_picker_box.add_theme_constant_override("separation", 14)
 	_avatar_picker_box.add_child(_label(
 		"آواتار %s" % _slot_names[idx], 30, true))
-	for row_i in 2:
-		var row := HBoxContainer.new()
-		row.alignment = BoxContainer.ALIGNMENT_CENTER
-		row.add_theme_constant_override("separation", 10)
-		for ci in range(row_i * 5, row_i * 5 + 5):
-			var cell := VBoxContainer.new()
-			cell.add_theme_constant_override("separation", 2)
-			var btn := Button.new()
-			btn.custom_minimum_size = Vector2(104, 104)
-			var av := EKCatAvatar.new(ci, Vector2(96, 96))
-			av.position = Vector2(4, 4)
-			av.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			av.set_state(ci, C_GOLD, ci == _slot_avatars[idx])
-			btn.add_child(av)
-			var pick := ci
-			btn.pressed.connect(func() -> void:
-				_click()
-				_pick_avatar(idx, pick))
-			cell.add_child(btn)
-			cell.add_child(_label(AVATAR_NAMES[ci], 17, true))
-			row.add_child(cell)
-		_avatar_picker_box.add_child(row)
+	# v1.31: five approved characters, full portrait each, one row.
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	for ci in EKCharacters.COUNT:
+		var cell := VBoxContainer.new()
+		cell.add_theme_constant_override("separation", 2)
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(116, 156)
+		btn.focus_mode = Control.FOCUS_NONE
+		var selected := ci == EKCharacters.migrate(_slot_avatars[idx])
+		for state_name in ["normal", "hover", "pressed", "focus"]:
+			var sb := StyleBoxFlat.new()
+			sb.anti_aliasing = true
+			sb.bg_color = Color(EKCharacters.disc_color(ci), 0.92)
+			sb.set_corner_radius_all(16)
+			sb.set_border_width_all(4 if selected else 2)
+			sb.border_color = C_GOLD if selected else Color(0.55, 0.42, 0.22, 0.9)
+			EKShadow.apply(sb, 0.35, 1.1)
+			btn.add_theme_stylebox_override(state_name, sb)
+		var portrait := TextureRect.new()
+		portrait.texture = EKCharacters.portrait_texture(ci)
+		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		portrait.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		portrait.set_anchors_preset(Control.PRESET_FULL_RECT)
+		portrait.offset_left = 4
+		portrait.offset_top = 4
+		portrait.offset_right = -4
+		portrait.offset_bottom = -4
+		portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		btn.add_child(portrait)
+		var pick := ci
+		btn.pressed.connect(func() -> void:
+			_click()
+			_pick_avatar(idx, pick))
+		cell.add_child(btn)
+		cell.add_child(_label(AVATAR_NAMES[ci], 19, true))
+		row.add_child(cell)
+	_avatar_picker_box.add_child(row)
 	var cancel := _big_button("بستن", C_SURFACE_2)
 	cancel.pressed.connect(func() -> void:
 		_avatar_picker_overlay.visible = false
@@ -1750,8 +1768,8 @@ func _open_avatar_picker(idx: int) -> void:
 
 func _avatar_for(pid: int) -> int:
 	if pid >= 0 and pid < configs.size():
-		return int(configs[pid].get("avatar", pid % EKCatAvatar.AVATAR_COUNT)) % EKCatAvatar.AVATAR_COUNT
-	return pid % EKCatAvatar.AVATAR_COUNT
+		return EKCharacters.migrate(int(configs[pid].get("avatar", pid)))
+	return EKCharacters.migrate(pid)
 
 
 func _menu_configs() -> Array:
@@ -1763,7 +1781,7 @@ func _menu_configs() -> Array:
 		if nm == "":
 			nm = "بازیکن " + fa_num(i + 1)
 		out.append({"kind": kv["kind"], "difficulty": kv["difficulty"],
-			"name": nm, "avatar": _slot_avatars[i] % EKCatAvatar.AVATAR_COUNT})
+			"name": nm, "avatar": EKCharacters.migrate(_slot_avatars[i])})
 	return out
 
 
@@ -1817,6 +1835,9 @@ func _build_game() -> void:
 	_players_row = HBoxContainer.new()
 	_players_row.add_theme_constant_override("separation", 8)
 	_players_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	# Phase 3: header avatar removed; reserve its height so the
+	# gauge below never covers nameplates/count ribbons.
+	_players_row.custom_minimum_size = Vector2(0, 132)
 	box.add_child(_players_row)
 
 	_status_label = _label("", 23, true)
@@ -4084,9 +4105,6 @@ func _refresh_players(view: Dictionary) -> void:
 			var name_l := _label("", 23, true)
 			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			vb.add_child(_nameplate(name_l))
-			var avatar := EKCatAvatar.new(_avatar_for(int(pv["id"])), Vector2(82, 82)) # v1.20 larger/clearer
-			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-			vb.add_child(avatar)
 			var label := _label("", 19, true)
 			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var ribbon := PanelContainer.new()
@@ -4110,7 +4128,7 @@ func _refresh_players(view: Dictionary) -> void:
 			panel.add_child(vb)
 			_players_row.add_child(panel)
 			_player_widgets.append({"panel": panel, "label": label,
-				"name_label": name_l, "avatar": avatar,
+				"name_label": name_l,
 				"text": "", "color": Color.TRANSPARENT})
 	for i in view["players"].size():
 		var pv: Dictionary = view["players"][i]
@@ -4133,10 +4151,6 @@ func _refresh_players(view: Dictionary) -> void:
 		(w["name_label"] as Label).text = player_label(pid)
 		(w["name_label"] as Label).add_theme_color_override("font_color",
 			Color(1.0, 0.82, 0.30) if is_current else Color(C_CREAM, 0.75))
-		(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid),
-			C_GOLD if is_current else EKTableLayout.color_for(pid),
-			is_current, not bool(pv["is_alive"]),
-			not is_current and bool(pv["is_alive"]))
 		if w["color"] != color:
 			w["color"] = color
 			var sb := StyleBoxFlat.new()
@@ -4147,6 +4161,7 @@ func _refresh_players(view: Dictionary) -> void:
 			(w["panel"] as PanelContainer).add_theme_stylebox_override(
 				"panel", sb)
 	_update_game_arrow()
+
 
 
 func _refresh_status(view: Dictionary) -> void:
@@ -6579,8 +6594,8 @@ func _build_target(stage: String) -> void:
 			continue
 		var target := int(m["target_id"])
 		var size: int = engine.state.player_by_id(target).hand_size()
-		var b := _big_button("%s %s — %s کارت" % [
-			EKTableLayout.avatar_for(target), player_label(target),
+		var b := _big_button("%s · %s — %s کارت" % [
+			EKCharacters.name_fa(_avatar_for(target)), player_label(target),
 			fa_num(size)], EKTableLayout.color_for(target).darkened(0.15))
 		var move: Dictionary = m
 		b.pressed.connect(func() -> void:
@@ -6665,8 +6680,19 @@ func _build_defuse(view: Dictionary) -> void:
 func _build_result() -> void:
 	_clear_box(_result_box)
 	var winner := engine.state.winner_id
-	_result_box.add_child(_label("🏆", 84))
-	_result_box.add_child(_label("%s برنده شد!" % player_label(winner), 40, true))
+	_result_box.add_child(_label("🏆", 64))
+	var winner_centre := CenterContainer.new()
+	var winner_portrait := TextureRect.new()
+	winner_portrait.texture = EKCharacters.portrait_texture(_avatar_for(winner))
+	winner_portrait.custom_minimum_size = Vector2(210, 280)
+	winner_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	winner_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	winner_portrait.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	winner_portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	winner_centre.add_child(winner_portrait)
+	_result_box.add_child(winner_centre)
+	_result_box.add_child(_label("%s (%s) برنده شد!" % [player_label(winner),
+		EKCharacters.name_fa(_avatar_for(winner))], 40, true))
 	_result_box.add_child(_label("آخرین بازماندهٔ گربه‌های انفجاری 🐱", 22))
 	var again := _big_button("🔁 دوباره بازی کن", C_TEAL)
 	again.pressed.connect(func() -> void:
@@ -8053,9 +8079,82 @@ func run_smoke() -> bool:
 		if _defuse_phase != "position":
 			failures.append("v1.15 defuse drop on discard failed")
 	fast_mode = true
-	# --- v1.19 fixed rim arrows + ten avatars.
-	if EKCatAvatar.AVATAR_COUNT != 10:
-		failures.append("v1.19 avatar count not 10")
+	# --- v1.19 fixed rim arrows; v1.31 five approved characters.
+	if EKCatAvatar.AVATAR_COUNT != 5:
+		failures.append("v1.31 avatar count not 5")
+	# Phase 3: all five approved characters load at lobby/seat/
+	# portrait resolutions; no intro strip in lobby (slot avatars
+	# only), seat identity + winner portrait use the same mapping.
+	for ci3 in EKCharacters.COUNT:
+		if EKCharacters.avatar_texture(ci3, 76.0) == null \
+				or EKCharacters.avatar_texture(ci3, 112.0) == null \
+				or EKCharacters.portrait_texture(ci3) == null:
+			failures.append("phase3 character texture missing %d" % ci3)
+	_show_menu()
+	_count_option.selected = 3 # 5 players
+	_rebuild_slots()
+	await get_tree().process_frame
+	if _slot_avatar_views.size() != 5:
+		failures.append("phase3 lobby slot avatars != 5")
+	for ci3 in EKCharacters.COUNT:
+		_pick_avatar(ci3, ci3, false)
+		if (_slot_avatar_views[ci3] as EKCatAvatar).character != ci3:
+			failures.append("phase3 lobby character mismatch %d" % ci3)
+	var menu_avatar_nodes := 0
+	var stack3: Array = [_menu_panel]
+	while not stack3.is_empty():
+		var node3: Node = stack3.pop_back()
+		if node3 is EKCatAvatar:
+			menu_avatar_nodes += 1
+		for child3 in node3.get_children():
+			stack3.append(child3)
+	if menu_avatar_nodes != 5:
+		failures.append("phase3 lobby intro strip present nodes=%d" % menu_avatar_nodes)
+	for count3 in range(2, 6):
+		var cfgs3: Array = []
+		for seat3 in count3:
+			cfgs3.append({"kind": "human" if seat3 % 2 == 0 else "ai",
+				"difficulty": "" if seat3 % 2 == 0 else "medium",
+				"name": "بازیکن %d" % (seat3 + 1), "avatar": seat3})
+		_show_seating(cfgs3)
+		await get_tree().process_frame
+		var seat_chars3: Array = []
+		var highlighted3 := 0
+		for node3 in _seating_panel.get_children():
+			if node3.has_meta("avatar"):
+				var sav3: EKCatAvatar = node3.get_meta("avatar")
+				seat_chars3.append(sav3.character)
+				if sav3.highlighted:
+					highlighted3 += 1
+		if seat_chars3.size() != count3:
+			failures.append("phase3 seat avatars count=%d want=%d" % [seat_chars3.size(), count3])
+		for seat3 in count3:
+			if seat3 not in seat_chars3:
+				failures.append("phase3 seat character missing count=%d seat=%d" % [count3, seat3])
+	_seating_panel.visible = false
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف", "avatar": 0},
+		{"kind": "ai", "difficulty": "medium", "name": "ب", "avatar": 1},
+		{"kind": "ai", "difficulty": "hard", "name": "ج", "avatar": 2},
+		{"kind": "human", "difficulty": "", "name": "د", "avatar": 3},
+		{"kind": "ai", "difficulty": "easy", "name": "ه", "avatar": 4},
+	], 20261231, 400, "table", [0, 1, 2, 3, 4])
+	await get_tree().process_frame
+	for winner3 in EKCharacters.COUNT:
+		engine.state.winner_id = winner3
+		_build_result()
+		var portrait_ok3 := false
+		var rstack3: Array = [_result_box]
+		while not rstack3.is_empty():
+			var rnode3: Node = rstack3.pop_back()
+			if rnode3 is TextureRect:
+				var rtex3 := (rnode3 as TextureRect).texture
+				if rtex3 != null and rtex3.resource_path == EKCharacters.portrait_path(winner3):
+					portrait_ok3 = true
+			for rchild3 in rnode3.get_children():
+				rstack3.append(rchild3)
+		if not portrait_ok3:
+			failures.append("phase3 winner portrait mismatch %d" % winner3)
 	var fixed_a := EKTurnArrow.fixed_arrow_positions(Vector2(720, 1280))
 	var fixed_b := EKTurnArrow.fixed_arrow_positions(Vector2(720, 1280))
 	if fixed_a.size() != EKTurnArrow.FIXED_ARROW_COUNT or fixed_a != fixed_b:
@@ -8093,10 +8192,10 @@ func run_smoke() -> bool:
 	await get_tree().process_frame
 	if not _avatar_picker_overlay.visible:
 		failures.append("v1.20 avatar picker did not open")
-	_pick_avatar(0, 7)
-	if _slot_avatars[0] != 7 or _avatar_picker_overlay.visible:
+	_pick_avatar(0, 3)
+	if _slot_avatars[0] != 3 or _avatar_picker_overlay.visible:
 		failures.append("v1.20 avatar pick failed")
-	if int(_menu_configs()[0].get("avatar", -1)) != 7:
+	if int(_menu_configs()[0].get("avatar", -1)) != 3:
 		failures.append("v1.20 picked avatar not in configs")
 	setup_peek_game.call()
 	await get_tree().process_frame
@@ -8105,18 +8204,21 @@ func run_smoke() -> bool:
 	await get_tree().process_frame
 	if _game_arrow != null and _game_arrow.visible:
 		failures.append("v1.20 turn arrow visible in game view")
-	var halo_ok := false
-	var avatar_big := false
+	# Phase 3 cleanup: no duplicate avatar in top game header;
+	# identity lives in seat/profile cards only. Header keeps
+	# nameplate + count, current name stays gold.
+	var header_avatar := false
+	var header_gold_name := false
 	for w in _player_widgets:
-		var av20: EKCatAvatar = w["avatar"]
-		if av20.custom_minimum_size.x >= 80.0:
-			avatar_big = true
-		if av20.highlighted:
-			halo_ok = true
-	if not avatar_big:
-		failures.append("v1.20 top avatars not larger")
-	if not halo_ok:
-		failures.append("v1.20 current-player halo missing")
+		if w.has("avatar"):
+			header_avatar = true
+		var nl: Label = w["name_label"]
+		if nl.get_theme_color("font_color") == Color(1.0, 0.82, 0.30):
+			header_gold_name = true
+	if header_avatar:
+		failures.append("phase3 duplicate top-header avatar present")
+	if not header_gold_name:
+		failures.append("phase3 current-player gold name missing")
 	var game_gauge: EKKittenGauge = _pile_widgets.get("gauge")
 	if game_gauge == null or game_gauge.connector_to == Vector2.ZERO:
 		failures.append("v1.20 dotted gauge connector missing")

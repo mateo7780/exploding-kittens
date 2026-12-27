@@ -615,3 +615,20 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.29.apk` (30,621,385 bytes), sha256
   b180c51acddef8997314b2fe0eb3bc720f633d9add8c5ab652451a0a7c3a37b9.
   On-phone test pending Hosein's report.
+
+## v1.31 — Phase 3 character integration
+- Five approved original characters (Fuse, Luna, Miso, Bramble, Zora)
+  integrated: lobby selection by tapping/holding the avatar beside
+  each player's name, avatar inside each seat/profile card with gold
+  active-player halo, prominent winner portrait in result overlay.
+  Duplicate top-header avatar and lobby introduction row removed.
+- 15 optimized character assets under `assets/characters/`
+  (128/256 avatars + card portrait per character). Gameplay, AI,
+  card logic/art, turn management and privacy behavior unchanged.
+- Tests: core 444, AI 881, table 60, UI smoke PASS.
+- Android v1.31 (code 32), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.31.apk` (32,423,196 bytes), sha256
+  dd3b2e7d873bd3351ee445f8c4df386c34a02b57936edf139a3fff3fe384fb7d.
+- Snapshot note: character PNGs are binaries omitted from the
+  UTF-8 GitHub snapshot (only their `.import` metadata and README
+  are pushed); restore `assets/characters/` locally to rebuild.
