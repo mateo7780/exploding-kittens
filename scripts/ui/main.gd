@@ -4015,9 +4015,13 @@ func _layout_fan() -> void:
 		_fan_slots[cid] = {"centre": base_pos + card_size * 0.5,
 			"row": row, "col": col, "spacing": spacing, "idx": i,
 			"card_size": card_size}
-		# v1.12 continuous browse weight from the smoothed 2D focus:
-		# neighbours part/enlarge gradually, never swap discretely.
+		# v1.23 SINGLE focus: cards overlap in layers, so a shared
+		# area belongs to exactly one (topmost) card. Only
+		# _browse_id ever lifts/enlarges; neighbours (same row or
+		# other rows) only part sideways, never co-focus. The old
+		# 1.55-slot falloff lifted overlapping neighbours together.
 		var browse_w := 0.0
+		var part_w := 0.0
 		var browse_dx := 0.0
 		if not picked and _browse_point != Vector2.INF \
 				and not _drag.is_empty() \
@@ -4027,16 +4031,16 @@ func _layout_fan() -> void:
 			browse_dx = dx
 			var dy := (centre0.y - _browse_point.y) \
 				/ maxf(card_size.y * 0.52, 40.0)
-			# v1.22 wider falloff (radius 1.55 slots): neighbours
-			# share a little lift and part sideways, the focused
-			# card stays clearly the biggest/highest. Weight is
-			# continuous, so selection can never flicker.
-			browse_w = clampf(1.0 - sqrt(dx * dx + dy * dy) / 1.55,
-				0.0, 1.0)
-			browse_w = browse_w * browse_w * (3.0 - 2.0 * browse_w)
-			# v1.22: no enlarge on press/tap — only once the
-			# horizontal scroll is actually under way.
-			browse_w *= _browse_strength
+			if cid == _browse_id:
+				# Full focus weight (strength ramps on scroll start;
+				# _animate_fan lerps the visuals, so switching focus
+				# settles/rises smoothly with no flicker).
+				browse_w = _browse_strength
+			else:
+				part_w = clampf(1.0 - sqrt(dx * dx + dy * dy) / 1.35,
+					0.0, 1.0)
+				part_w = part_w * part_w * (3.0 - 2.0 * part_w)
+				part_w *= _browse_strength
 		var lift := 0.0
 		var scale_v := Vector2.ONE
 		# Lower rows draw above upper rows; browse/pickup above all.
@@ -4056,9 +4060,9 @@ func _layout_fan() -> void:
 			scale_v = Vector2(1.14, 1.14)
 			z = 100
 		var pos := base_pos - Vector2(0, lift)
-		if browse_w > 0.001 and cid != _browse_id:
-			# v1.22: neighbours part sideways for the focused card.
-			pos.x += signf(browse_dx) * 46.0 * browse_w
+		if part_w > 0.001:
+			# Neighbours only part sideways; no lift, no enlarge.
+			pos.x += signf(browse_dx) * 46.0 * part_w
 		if browse_w > 0.5:
 			# Keep the enlarged card fully on screen.
 			var bw := card_size.x * scale_v.x
@@ -4072,7 +4076,8 @@ func _layout_fan() -> void:
 			cv.pivot_offset = pivot
 		_fan_targets[cid] = {"pos": pos,
 			"rot": t * 8.0 * (1.0 - browse_w),
-			"scale": scale_v, "z": z, "row": row}
+			"scale": scale_v, "z": z, "row": row,
+			"focus_w": browse_w}
 		if cv.position == Vector2.ZERO:
 			cv.position = pos
 			cv.rotation_degrees = t * 8.0
@@ -4853,6 +4858,52 @@ func _card_under_finger(pos: Vector2) -> Dictionary:
 			or pos.y > hand_rect.position.y + hand_rect.size.y + 30.0:
 		return {}
 	var local := pos - hand_rect.position
+	# v1.23 layered hit-test: finger y selects the ROW (topmost
+	# row whose card band contains y; lower rows draw above upper),
+	# finger x selects the SLOT by nearest fixed centre in that
+	# row (tie -> right/top card). A shared overlap area thus
+	# belongs to exactly one card, and focus can never skip slots
+	# just because a wide card several slots over also contains x.
+	var rows_seen := {}
+	for cid in _fan_slots.keys():
+		if _card_in_hand(int(cid)).is_empty():
+			continue
+		var rslot: Dictionary = _fan_slots[cid]
+		var rrow := int(rslot.get("row", 0))
+		if not rows_seen.has(rrow):
+			rows_seen[rrow] = rslot
+	var chosen_row := -1
+	var chosen_dy := 1e18
+	for rrow in rows_seen.keys():
+		var rslot2: Dictionary = rows_seen[rrow]
+		var rcs: Vector2 = rslot2.get("card_size", CARD_SIZE)
+		var rcy: float = (rslot2["centre"] as Vector2).y
+		if local.y >= rcy - rcs.y * 0.5 and local.y <= rcy + rcs.y * 0.5:
+			chosen_row = maxi(chosen_row, int(rrow)) # topmost band
+		elif absf(local.y - rcy) < chosen_dy:
+			chosen_dy = absf(local.y - rcy)
+			if chosen_row < 0:
+				chosen_row = int(rrow)
+	if chosen_row >= 0:
+		var row_best: Dictionary = {}
+		var row_best_dx := 1e18
+		var row_best_col := -1
+		for cid in _fan_slots.keys():
+			if _card_in_hand(int(cid)).is_empty():
+				continue
+			var sslot: Dictionary = _fan_slots[cid]
+			if int(sslot.get("row", 0)) != chosen_row:
+				continue
+			var sdx := absf(local.x - (sslot["centre"] as Vector2).x)
+			var scol := int(sslot.get("col", 0))
+			if sdx < row_best_dx - 0.01 \
+					or (absf(sdx - row_best_dx) <= 0.01 \
+					and scol > row_best_col):
+				row_best_dx = sdx
+				row_best_col = scol
+				row_best = _card_in_hand(int(cid))
+		if not row_best.is_empty():
+			return row_best
 	var best: Dictionary = {}
 	var best_score := 1e18
 	for cid in _fan_slots.keys():
@@ -4974,12 +5025,33 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 				- _hand_box.get_global_rect().position
 			var card := _card_under_finger(pos)
 			if not card.is_empty() \
-					and int(card["id"]) != int(_drag["card_id"]):
-				# Hysteresis in slot-space score: the challenger must
-				# be clearly closer, so boundary jitter cannot flip.
-				var cur_score := _slot_score(int(_drag["card_id"]), pos)
-				var new_score := _slot_score(int(card["id"]), pos)
-				if new_score < cur_score - 0.12:
+					and int(card["id"]) != int(_drag["card_id"]) \
+					and _fan_slots.has(int(_drag["card_id"])) \
+					and _fan_slots.has(int(card["id"])):
+				# v1.23 hysteresis on fixed slot centres: same row,
+				# finger x must cross the midpoint between centres
+				# (+4px); across rows, finger y must cross the row
+				# midpoint (+8px). Overlap alone never switches, so
+				# rows cannot co-focus and boundary jitter is inert.
+				var cur_slot: Dictionary = _fan_slots[int(_drag["card_id"])]
+				var new_slot: Dictionary = _fan_slots[int(card["id"])]
+				var local_p := pos - _hand_box.get_global_rect().position
+				var cur_c: Vector2 = cur_slot["centre"]
+				var new_c: Vector2 = new_slot["centre"]
+				var do_switch := false
+				if int(cur_slot.get("row", 0)) == int(new_slot.get("row", 0)):
+					var dir_x := signf(new_c.x - cur_c.x)
+					if dir_x != 0.0 and (local_p.x \
+							- (cur_c.x + new_c.x) * 0.5) * dir_x > 4.0:
+						do_switch = true
+				else:
+					var dir_y := signf(new_c.y - cur_c.y)
+					if dir_y != 0.0 and (local_p.y \
+							- (cur_c.y + new_c.y) * 0.5) * dir_y > 8.0 \
+							and _slot_score(int(card["id"]), pos) \
+							< _slot_score(int(_drag["card_id"]), pos) - 0.05:
+						do_switch = true
+				if do_switch:
 					_drag["card_id"] = int(card["id"])
 					_drag["card"] = card
 					_browse_id = int(card["id"])
@@ -5044,7 +5116,9 @@ func _pickup_card() -> void:
 		return
 	# Pick up the card the finger is actually over (focus target),
 	# even if the hysteresis band has not switched _browse_id yet.
-	var fc := _card_under_finger(_drag.get("last", Vector2.ZERO))
+	var fc := _card_in_hand(_browse_id)
+	if fc.is_empty():
+		fc = _card_under_finger(_drag.get("last", Vector2.ZERO))
 	if not fc.is_empty():
 		_drag["card_id"] = int(fc["id"])
 		_drag["card"] = fc
@@ -7460,6 +7534,83 @@ func run_smoke() -> bool:
 			% [big_scale122, big_pos122])
 	_fan_release(_card_centre_global(1767))
 	_peek_anchor_up()
+	# --- v1.23 single layered focus, multi-row (14/20 cards):
+	# finger y selects row, x selects slot, only the topmost
+	# single card lifts/enlarges; rows never co-focus.
+	for spec123 in [14, 20]:
+		setup_peek_game.call()
+		var hand123: Array = []
+		for i in spec123:
+			hand123.append(EKCard.new(1800 + i, EKCard.SKIP, 0))
+		engine.state.player_by_id(0).hand = hand123
+		_hand_order[0] = []
+		for c in hand123:
+			_hand_order[0].append(c.id)
+		_sig_hand = ""
+		_refresh()
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_peek_anchor_down()
+		await get_tree().process_frame
+		_layout_fan()
+		var centres123: Array = []
+		for c in hand123:
+			centres123.append(_hand_box.get_global_rect().position
+				+ (_fan_slots[c.id]["centre"] as Vector2))
+		# Overlap hit-test: shared area of adjacent same-row cards
+		# belongs to the right (topmost) card only.
+		var overlap123: Vector2 = (centres123[0] + centres123[1]) * 0.5
+		if int(_card_under_finger(overlap123).get("id", -1)) != 1801:
+			failures.append("v1.23 %d overlap not topmost card" % spec123)
+		var counts123 := _fan_row_counts(spec123)
+		var start123 := 0
+		var seq123: Array = []
+		for r in counts123.size():
+			var row_n123 := int(counts123[r])
+			_fan_press(centres123[start123],
+				_card_in_hand(1800 + start123))
+			for i in range(start123 + 1, start123 + row_n123):
+				var a123: Vector2 = centres123[i - 1]
+				var b123: Vector2 = centres123[i]
+				for step in range(1, 9):
+					var pos123: Vector2 = a123.lerp(b123,
+						float(step) / 8.0)
+					_fan_motion(pos123, Vector2(300, 0))
+					_layout_fan()
+					var lifted123 := 0
+					for cid123 in _fan_targets.keys():
+						var sc123: Vector2 = _fan_targets[cid123]["scale"]
+						if sc123.x > 1.05:
+							lifted123 += 1
+							if int(cid123) != _browse_id:
+								failures.append(
+									"v1.23 %d non-focus card enlarged"
+									% spec123)
+					if lifted123 > 1:
+						failures.append(
+							"v1.23 %d co-focus: %d cards enlarged"
+							% [spec123, lifted123])
+					seq123.append(_browse_id)
+				# Boundary jitter at the settled centre: no flip.
+				var settled123 := _browse_id
+				for j in 6:
+					_fan_motion(b123 + Vector2(
+						6.0 if j % 2 else -6.0, 0), Vector2.ZERO)
+					if _browse_id != settled123:
+						failures.append(
+							"v1.23 %d boundary jitter flipped" % spec123)
+			if _browse_id != 1800 + start123 + row_n123 - 1:
+				failures.append("v1.23 %d row %d did not reach last"
+					% [spec123, r])
+			_fan_release(centres123[start123 + row_n123 - 1])
+			start123 += row_n123
+		var max123 := -1
+		for bid123 in seq123:
+			if int(bid123) - 1800 < max123:
+				failures.append("v1.23 %d focus oscillated" % spec123)
+				break
+			max123 = maxi(max123, int(bid123) - 1800)
+		_peek_anchor_up()
 	# --- v1.16 official style + overlay watchdog.
 	if get_node_or_null("party_background") == null:
 		failures.append("v1.16 party wood background missing")

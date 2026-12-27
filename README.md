@@ -417,3 +417,27 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.22.apk` (30,563,868 bytes), sha256
   1ae3cc98e1c897c80234869bc5b06fe34bf2e33b16ada235e85f68496f94ba92.
   On-phone test still pending Hosein's report.
+
+## v1.23 single layered fan focus (multi-row)
+- Horizontal fan scroll: exactly ONE card lifts/enlarges. The old
+  1.55-slot distance falloff lifted overlapping neighbours together
+  («دو کارت روی هم با هم فوکوس میشن»). Now only _browse_id gets
+  lift/scale; neighbours in any row only part sideways.
+- Layered hit-test on stable slots: finger y selects the row
+  (topmost band containing y; lower rows draw above upper), finger
+  x selects the slot by nearest fixed centre in that row (tie ->
+  right/top card). A shared overlap area belongs to one card.
+- Hysteresis on fixed centres: same-row switch needs finger x past
+  the centre midpoint +4px; row switch needs y past the row
+  midpoint +8px. Boundary jitter cannot flip; rows never co-focus.
+- Pickup takes the single focused card, not a boundary neighbour.
+- Tests: core 444, AI 881, table 60, UI smoke PASS incl. v1.23
+  simulated drags at 14/20 cards (multi-row): at every step at
+  most one enlarged card and it is _browse_id, monotonic sequence,
+  boundary jitter inert, overlap hit-test returns topmost card.
+  Screenshots screenshots/v123/ browse+largefocus normal + tall
+  720x1600 reviewed (single lifted card, neighbours flat).
+- Android v1.23 (code 24), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.23.apk` (30,567,964 bytes), sha256
+  33ee7330755fd8c50bacdceebfc8bab4e3eb66738b6131e1d36cee46e46571e1.
+  On-phone test pending Hosein's report.
