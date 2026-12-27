@@ -404,6 +404,38 @@ func _take_screenshot(path: String) -> void:
 ## skip, cat pair, favor, nope, defuse, shuffle), then drive the real
 ## gesture functions so the picture shows the actual interaction state.
 func _setup_screenshot_state(state_name: String) -> void:
+	if state_name in ["polish", "polishtable"]:
+		# v1.28 graphics polish: full discard stack + thick deck.
+		fast_mode = true
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+			{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۳", "avatar": 2},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۴", "avatar": 3},
+		], 20261227, PENDING_WINDOW_MS, "table", [0, 1, 2, 3])
+		engine.state.play_order = [0, 1, 2, 3]
+		engine.state.current_pos = 0
+		var dd128: Array = []
+		var kinds128 := [EKCard.SKIP, EKCard.ATTACK, EKCard.SHUFFLE,
+			EKCard.FAVOR, EKCard.NOPE, EKCard.CAT_CARD, EKCard.SKIP,
+			EKCard.ATTACK, EKCard.FAVOR, EKCard.SHUFFLE, EKCard.NOPE,
+			EKCard.ATTACK]
+		for i in kinds128.size():
+			dd128.append(EKCard.new(3900 + i * 17, String(kinds128[i]),
+				i % 3))
+		engine.state.discard_pile = dd128
+		if state_name == "polish":
+			_enter_private_view(0)
+			_sig_piles = ""
+			_refresh()
+		else:
+			table_public = true
+			_table_panel.visible = true
+			_game_panel.visible = false
+			_rebuild_table()
+			_refresh_table()
+		await get_tree().create_timer(0.7).timeout
+		return
 	if state_name == "allbots":
 		# v1.26 Hosein: all five seats AI exactly as selected —
 		# spectator table, no hand open, bots playing by themselves.
@@ -1116,31 +1148,76 @@ func _big_button(text: String, color := C_RED) -> Button:
 		b.add_theme_font_override("font", _font_bold)
 	for state in ["normal", "hover", "pressed", "disabled"]:
 		var sb := StyleBoxFlat.new()
+		sb.anti_aliasing = true
 		sb.bg_color = color if state != "disabled" else Color(0.3, 0.3, 0.35)
+		if state == "hover":
+			sb.bg_color = color.lightened(0.10)
 		if state == "pressed":
 			sb.bg_color = color.darkened(0.25)
-		sb.set_corner_radius_all(14)
-		sb.set_border_width_all(2)
-		sb.border_color = Color(0.78, 0.62, 0.32, 0.95)
-		sb.shadow_color = Color(0, 0, 0, 0.35)
-		sb.shadow_size = 6
-		sb.shadow_offset = Vector2(0, 3)
+		sb.set_corner_radius_all(16)
+		# v1.28 physical button: brass rim, thick bottom edge,
+		# deep soft shadow; pressed state sinks (shadow shrinks).
+		sb.border_width_left = 2
+		sb.border_width_right = 2
+		sb.border_width_top = 2
+		sb.border_width_bottom = 3 if state == "pressed" else 6
+		sb.border_color = Color(0.85, 0.68, 0.38, 0.98) \
+			if state != "pressed" else Color(0.55, 0.42, 0.22, 0.98)
+		sb.shadow_color = Color(0, 0, 0, 0.50)
+		sb.shadow_size = 5 if state == "pressed" else 11
+		sb.shadow_offset = Vector2(0, 2 if state == "pressed" else 5)
 		sb.content_margin_top = 10
 		sb.content_margin_bottom = 10
 		b.add_theme_stylebox_override(state, sb)
 	b.add_theme_color_override("font_color", C_CREAM)
+	b.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.65))
+	b.add_theme_constant_override("shadow_offset_x", 1)
+	b.add_theme_constant_override("shadow_offset_y", 2)
 	b.add_theme_color_override("font_disabled_color", Color(0.75, 0.75, 0.8))
 	return b
 
 
 func _panel_style(color: Color) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
+	sb.anti_aliasing = true
 	sb.bg_color = color
-	sb.set_corner_radius_all(16)
-	sb.set_border_width_all(2)
-	sb.border_color = Color(0.72, 0.55, 0.28, 0.75)
+	sb.set_corner_radius_all(18)
+	sb.border_width_left = 2
+	sb.border_width_right = 2
+	sb.border_width_top = 2
+	sb.border_width_bottom = 4
+	sb.border_color = Color(0.80, 0.64, 0.34, 0.85)
+	sb.shadow_color = Color(0, 0, 0, 0.55)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, 6)
 	sb.set_content_margin_all(18)
 	return sb
+
+
+## v1.28 brass nameplate behind a player name (table + game view).
+func _nameplate(label: Label) -> PanelContainer:
+	var plate := PanelContainer.new()
+	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	plate.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var sb := StyleBoxFlat.new()
+	sb.anti_aliasing = true
+	sb.bg_color = Color(0.13, 0.075, 0.04, 0.92)
+	sb.set_corner_radius_all(11)
+	sb.border_width_left = 2
+	sb.border_width_right = 2
+	sb.border_width_top = 2
+	sb.border_width_bottom = 4
+	sb.border_color = Color(0.82, 0.66, 0.36, 0.95)
+	sb.shadow_color = Color(0, 0, 0, 0.50)
+	sb.shadow_size = 8
+	sb.shadow_offset = Vector2(0, 4)
+	sb.content_margin_left = 16
+	sb.content_margin_right = 16
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 4
+	plate.add_theme_stylebox_override("panel", sb)
+	plate.add_child(label)
+	return plate
 
 
 # ---------------------------------------------------------------- build UI
@@ -1838,6 +1915,54 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	return root
 
 
+## v1.28 hyper-real pile underlays: deterministic offset/rotation
+## per card id, so a discarded card lands slightly askew like a
+## real card tossed on the pile and stays put. `cards` are the
+## pile's previous cards (dicts), oldest first; face_down piles
+## (draw deck) pass dummy dicts with ids.
+func _pile_underlays(cards: Array, face_down: bool) -> Array:
+	var out: Array = []
+	var n := cards.size()
+	for i in n:
+		var card: Dictionary = cards[i]
+		var cid := int(card.get("id", i * 37 + 11))
+		var h1 := fmod(sin(float(cid) * 12.9898) * 43758.5453, 1.0)
+		var h2 := fmod(sin(float(cid) * 78.233) * 12543.123, 1.0)
+		var h3 := fmod(sin(float(cid) * 39.425) * 9876.543, 1.0)
+		if h1 < 0.0: h1 += 1.0
+		if h2 < 0.0: h2 += 1.0
+		if h3 < 0.0: h3 += 1.0
+		# Deeper cards peek less; the newest underlay peeks most.
+		var spread := 0.45 + 0.55 * float(i + 1) / float(maxi(1, n))
+		out.append({
+			"card": card, "face_down": face_down,
+			"offset": Vector2((h1 - 0.5) * 52.0 * spread,
+				(h2 - 0.40) * 36.0 * spread),
+			"rot": (h3 - 0.5) * 17.0 * spread,
+			"shade": 0.78 + 0.20 * float(i + 1) / float(maxi(1, n)),
+		})
+	return out
+
+
+func _deck_underlays(deck_n: int) -> Array:
+	var dummies: Array = []
+	var layers := clampi(deck_n - 1, 0, 6)
+	for i in layers:
+		dummies.append({"id": 9000 + i * 131})
+	return _pile_underlays(dummies, true)
+
+
+func _pile_depth_for(n: int) -> int:
+	if n <= 0:
+		return 0
+	if n < 3:
+		return 2
+	if n < 7:
+		return 4
+	if n < 14:
+		return 6
+	return 8
+
 func _refresh_center_piles(root: Control) -> void:
 	if root == null or not is_instance_valid(root):
 		return
@@ -1859,15 +1984,22 @@ func _refresh_center_piles(root: Control) -> void:
 		pct = int(round(100.0 * float(n - 1) / float(maxi(1, deck_n))))
 	var deck := root.get_node_or_null("deck") as EKCardView
 	if deck != null:
-		# Stack depth follows the real pile height (empty = flat).
-		deck.set_pile_depth(0 if deck_n == 0 else
-			1 if deck_n < 5 else 2 if deck_n < 12 else 3)
+		# Stack depth + face-down underlays follow the real pile.
+		deck.set_pile_depth(_pile_depth_for(deck_n))
+		deck.set_pile_underlays(_deck_underlays(deck_n))
 	var discard := root.get_node_or_null("discard") as EKCardView
 	if discard != null:
 		discard.set_card(top, false)
 		discard.modulate = Color.WHITE
-		discard.set_pile_depth(0 if disc_n == 0 else
-			1 if disc_n < 4 else 2 if disc_n < 10 else 3)
+		discard.set_pile_depth(_pile_depth_for(disc_n))
+		var prev: Array = []
+		if engine != null and disc_n > 1:
+			var from := maxi(0, disc_n - 7)
+			for i in range(from, disc_n - 1):
+				var pc = engine.state.discard_pile[i]
+				prev.append({"id": pc.id, "name": pc.card_name,
+					"variant": pc.variant})
+		discard.set_pile_underlays(_pile_underlays(prev, false))
 	var gauge := root.get_node_or_null("gauge") as EKKittenGauge
 	if gauge != null:
 		gauge.set_percent(pct, "٪" + fa_num(pct))
@@ -2121,7 +2253,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	var is_bot := String(configs[pid].get("kind", "")) != "human"
 	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 27, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.add_child(name_label)
+	box.add_child(_nameplate(name_label))
 	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(112, 112))
 	avatar.name = "avatar"
 	avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -2135,10 +2267,17 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var rsb := StyleBoxFlat.new()
-	rsb.bg_color = Color(0.42, 0.09, 0.09)
+	rsb.anti_aliasing = true
+	rsb.bg_color = Color(0.44, 0.095, 0.095)
 	rsb.set_corner_radius_all(10)
-	rsb.set_border_width_all(2)
-	rsb.border_color = Color(0.78, 0.62, 0.32, 0.95)
+	rsb.border_width_left = 2
+	rsb.border_width_right = 2
+	rsb.border_width_top = 2
+	rsb.border_width_bottom = 4
+	rsb.border_color = Color(0.85, 0.68, 0.38, 0.95)
+	rsb.shadow_color = Color(0, 0, 0, 0.45)
+	rsb.shadow_size = 7
+	rsb.shadow_offset = Vector2(0, 3)
 	rsb.content_margin_left = 18
 	rsb.content_margin_right = 18
 	rsb.content_margin_top = 2
@@ -3964,7 +4103,7 @@ func _refresh_players(view: Dictionary) -> void:
 			vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var name_l := _label("", 23, true)
 			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			vb.add_child(name_l)
+			vb.add_child(_nameplate(name_l))
 			var avatar := EKCatAvatar.new(_avatar_for(int(pv["id"])), Vector2(82, 82)) # v1.20 larger/clearer
 			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			vb.add_child(avatar)
@@ -3974,10 +4113,17 @@ func _refresh_players(view: Dictionary) -> void:
 			ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var rsb := StyleBoxFlat.new()
-			rsb.bg_color = Color(0.42, 0.09, 0.09)
+			rsb.anti_aliasing = true
+			rsb.bg_color = Color(0.44, 0.095, 0.095)
 			rsb.set_corner_radius_all(9)
-			rsb.set_border_width_all(2)
-			rsb.border_color = Color(0.78, 0.62, 0.32, 0.95)
+			rsb.border_width_left = 2
+			rsb.border_width_right = 2
+			rsb.border_width_top = 2
+			rsb.border_width_bottom = 4
+			rsb.border_color = Color(0.85, 0.68, 0.38, 0.95)
+			rsb.shadow_color = Color(0, 0, 0, 0.45)
+			rsb.shadow_size = 7
+			rsb.shadow_offset = Vector2(0, 3)
 			rsb.content_margin_left = 14
 			rsb.content_margin_right = 14
 			ribbon.add_theme_stylebox_override("panel", rsb)
@@ -4157,19 +4303,24 @@ func _refresh_piles(view: Dictionary) -> void:
 		texts["draw"] = draw_caption
 		(_pile_widgets["draw_caption"] as Label).text = draw_caption
 	var deck_n122 := int(view["draw_pile_size"])
-	(_pile_widgets["draw_view"] as EKCardView).set_pile_depth(
-		0 if deck_n122 == 0 else 1 if deck_n122 < 5 else
-		2 if deck_n122 < 12 else 3)
+	var draw_view128 := _pile_widgets["draw_view"] as EKCardView
+	draw_view128.set_pile_depth(_pile_depth_for(deck_n122))
+	draw_view128.set_pile_underlays(_deck_underlays(deck_n122))
 	var discard_view: EKCardView = _pile_widgets["discard_view"]
 	if discard.is_empty():
 		discard_view.set_card({}, false)
 		discard_view.modulate = Color(0.35, 0.35, 0.4, 0.6)
 		discard_view.set_pile_depth(0) # empty slot stays flat
+		discard_view.set_pile_underlays([])
 	else:
 		discard_view.set_card(discard[discard.size() - 1], false)
 		discard_view.modulate = Color.WHITE
-		discard_view.set_pile_depth(1 if discard.size() < 4 else
-			2 if discard.size() < 10 else 3)
+		discard_view.set_pile_depth(_pile_depth_for(discard.size()))
+		var prev128: Array = []
+		var from128 := maxi(0, discard.size() - 7)
+		for i in range(from128, discard.size() - 1):
+			prev128.append(discard[i])
+		discard_view.set_pile_underlays(_pile_underlays(prev128, false))
 	var discard_caption := "دورریز" if discard.is_empty() \
 		else "دورریز · %s" % fa_num(discard.size())
 	if texts.get("discard") != discard_caption:
@@ -9089,6 +9240,69 @@ func run_smoke() -> bool:
 	if engine.state.current_player_id() != 0 or engine.owed_turns() != 2 \
 			or engine.acting_player_id() != 0:
 		failures.append("v1.27 favor consumed requester owed turn")
+	# v1.28 graphics polish edge checks: hyper-real discard stack
+	# (previous cards as rotated underlays), deck thickness,
+	# brass nameplates, physical buttons. No gameplay change.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+	], 12801, 400, "table", [0, 1])
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	_enter_private_view(0)
+	engine.state.discard_pile = [
+		EKCard.new(3801, EKCard.SKIP, 0), EKCard.new(3802, EKCard.ATTACK, 1),
+		EKCard.new(3803, EKCard.SHUFFLE, 0), EKCard.new(3804, EKCard.FAVOR, 0),
+		EKCard.new(3805, EKCard.NOPE, 0), EKCard.new(3806, EKCard.SKIP, 1),
+		EKCard.new(3807, EKCard.ATTACK, 0), EKCard.new(3808, EKCard.FAVOR, 1),
+		EKCard.new(3809, EKCard.SHUFFLE, 1), EKCard.new(3810, EKCard.SKIP, 2)]
+	_sig_piles = ""
+	_refresh()
+	var disc128 := _pile_widgets.get("discard_view") as EKCardView
+	var deck128 := _pile_widgets.get("draw_view") as EKCardView
+	if disc128 == null or disc128.pile_underlays.size() != 6 \
+			or disc128.depth_layers < 6:
+		failures.append("v1.28 discard underlays/depth wrong n=%s depth=%s" % [
+			str(disc128.pile_underlays.size()) if disc128 else "null",
+			str(disc128.depth_layers) if disc128 else "null"])
+	else:
+		var ids128: Array = []
+		for u128 in disc128.pile_underlays:
+			ids128.append(int((u128["card"] as Dictionary)["id"]))
+			if absf(float(u128["rot"])) > 9.0 \
+					or absf((u128["offset"] as Vector2).x) > 27.0:
+				failures.append("v1.28 underlay offset/rot too wild")
+				break
+		if ids128 != [3804, 3805, 3806, 3807, 3808, 3809]:
+			failures.append("v1.28 discard underlay ids wrong: %s" % str(ids128))
+	if deck128 == null or deck128.pile_underlays.size() < 3 \
+			or deck128.depth_layers < 4:
+		failures.append("v1.28 deck thickness wrong")
+	# Empty discard stays flat with no underlays.
+	engine.state.discard_pile = []
+	_sig_piles = ""
+	_refresh()
+	if disc128.pile_underlays.size() != 0 or disc128.depth_layers != 0:
+		failures.append("v1.28 empty discard not flat")
+	# Table view: nameplate + physical Nope button present.
+	table_public = true
+	_table_panel.visible = true
+	_game_panel.visible = false
+	_rebuild_table()
+	await get_tree().process_frame
+	var w128: Dictionary = _profile_widgets.get(0, {})
+	var nope128 := w128.get("nope") as Button
+	if nope128 == null:
+		failures.append("v1.28 table Nope button missing")
+	else:
+		var nsb128 := nope128.get_theme_stylebox("normal") as StyleBoxFlat
+		var psb128 := nope128.get_theme_stylebox("pressed") as StyleBoxFlat
+		if nsb128 == null or nsb128.border_width_bottom < 5 \
+				or nsb128.shadow_size < 8 or psb128.shadow_size >= nsb128.shadow_size:
+			failures.append("v1.28 Nope button not physical")
+	var name128 := w128.get("name_label") as Label
+	if name128 == null or not (name128.get_parent() is PanelContainer):
+		failures.append("v1.28 brass nameplate missing")
 	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"

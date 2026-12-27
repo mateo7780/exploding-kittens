@@ -31,7 +31,10 @@ func _init(p_size := Vector2(196, 236)) -> void:
 	_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_caption.text_direction = Control.TEXT_DIRECTION_RTL
 	_caption.add_theme_font_size_override("font_size", 19)
-	_caption.add_theme_color_override("font_color", Color(0.88, 0.74, 0.46))
+	_caption.add_theme_color_override("font_color", Color(0.92, 0.78, 0.50))
+	_caption.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
+	_caption.add_theme_constant_override("shadow_offset_x", 1)
+	_caption.add_theme_constant_override("shadow_offset_y", 2)
 	_caption.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	_caption.offset_top = 0
 	_caption.offset_bottom = 26
@@ -42,7 +45,10 @@ func _init(p_size := Vector2(196, 236)) -> void:
 	_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_label.text_direction = Control.TEXT_DIRECTION_RTL
 	_label.add_theme_font_size_override("font_size", 27)
-	_label.add_theme_color_override("font_color", Color(0.97, 0.93, 0.82))
+	_label.add_theme_color_override("font_color", Color(0.98, 0.94, 0.84))
+	_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	_label.add_theme_constant_override("shadow_offset_x", 1)
+	_label.add_theme_constant_override("shadow_offset_y", 2)
 	_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_label.offset_top = -52
 	_label.offset_bottom = -14
@@ -193,6 +199,21 @@ func _draw() -> void:
 		Color(1, 1, 1, 0.20), 7.0, true)
 	draw_arc(dial_c, r - 13.0, PI * 1.15, PI * 1.50, 24,
 		Color(1, 1, 1, 0.10), 12.0, true)
+	# v1.28 dial depth: inner shadow crescent at the bottom of the
+	# glass, four brass screws on the rim, stronger glass sweep.
+	draw_arc(dial_c, r - 16.0, PI * 0.12, PI * 0.88, 32,
+		Color(0, 0, 0, 0.30), 9.0, true)
+	draw_arc(dial_c, r - 6.0, PI * 1.02, PI * 1.70, 36,
+		Color(1, 1, 1, 0.16), 10.0, true)
+	for si in 4:
+		var sa := PI * 0.25 + float(si) * PI * 0.5
+		var sp2 := dial_c + Vector2(cos(sa), sin(sa)) * (r + 1.0)
+		draw_circle(sp2 + Vector2(0.8, 1.2), 4.0, Color(0, 0, 0, 0.45))
+		draw_circle(sp2, 3.8, Color(0.70, 0.54, 0.28))
+		draw_circle(sp2 + Vector2(-1.0, -1.2), 1.7,
+			Color(0.98, 0.86, 0.54))
+		draw_line(sp2 + Vector2(-2.2, 0), sp2 + Vector2(2.2, 0),
+			Color(0.30, 0.21, 0.09, 0.9), 1.4, true)
 	# Fuse curling from the bundle top beside the dial, sparking
 	# harder as percent rises.
 	var fuse_base := Vector2(cx + stick_w * 1.45, stick_top + 4.0)
@@ -225,3 +246,10 @@ func _draw() -> void:
 		Color(1, 0.90, 0.62, 0.45), 2.0, true)
 	draw_rect(plate, Color(0.78, 0.62, 0.32).lerp(
 		Color(1.0, 0.45, 0.15), heat), false, 2.5)
+	# v1.28 brass screws pinning the percent plate.
+	for px in [plate.position.x + 7.0, plate.position.x + plate.size.x - 7.0]:
+		for py in [plate.position.y + 7.0,
+				plate.position.y + plate.size.y - 7.0]:
+			draw_circle(Vector2(px, py), 2.8, Color(0.72, 0.56, 0.30))
+			draw_circle(Vector2(px - 0.8, py - 0.9), 1.2,
+				Color(0.99, 0.88, 0.58))

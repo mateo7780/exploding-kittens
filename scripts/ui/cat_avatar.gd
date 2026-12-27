@@ -54,7 +54,21 @@ func _draw() -> void:
 		7: _crown(c, r, alpha)
 		8: _ninja(c, r, alpha)
 		9: _wizard(c, r, alpha)
+	# v1.28 brass frame: dark base ring, lit top bevel, shaded
+	# bottom, tiny rivets; gold halo ring when it is their turn.
+	draw_arc(c, r - 1.0, 0, TAU, 64, Color(0.30, 0.21, 0.09, alpha),
+		11.0 if highlighted else 7.0, true)
 	draw_arc(c, r - 2.0, 0, TAU, 64, Color(1.0, 0.80, 0.22, alpha) if highlighted else Color(0.78, 0.62, 0.32, alpha), 10.0 if highlighted else 5.0, true)
+	draw_arc(c, r - 2.0, PI * 1.02, PI * 1.98, 40,
+		Color(1.0, 0.92, 0.62, 0.75 * alpha), 3.0, true)
+	draw_arc(c, r - 2.0, PI * 0.08, PI * 0.92, 40,
+		Color(0.25, 0.16, 0.06, 0.65 * alpha), 3.0, true)
+	for ri in 8:
+		var ra := TAU * float(ri) / 8.0 + PI / 8.0
+		var rp := c + Vector2(cos(ra), sin(ra)) * (r - 2.0)
+		draw_circle(rp, 2.0, Color(0.55, 0.41, 0.20, alpha))
+		draw_circle(rp + Vector2(-0.6, -0.7), 0.9,
+			Color(1.0, 0.92, 0.66, alpha))
 	draw_arc(c, r - 7.0, 0, TAU, 64, Color(ring_color, alpha), 3.0, true)
 	draw_arc(c, r - 8.0, PI * 1.05, PI * 1.55, 24, Color(1, 1, 1, 0.55 * alpha), 4.0, true)
 
