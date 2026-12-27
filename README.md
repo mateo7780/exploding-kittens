@@ -632,3 +632,20 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
 - Snapshot note: character PNGs are binaries omitted from the
   UTF-8 GitHub snapshot (only their `.import` metadata and README
   are pushed); restore `assets/characters/` locally to rebuild.
+
+## v1.32 — Phase 4 design system pilot, premium cards, paw table
+- Design system (`scripts/ui/visual/design_system.gd`): emerald/brass
+  tokens, Persian RTL typography, reusable buttons/panels/dialogs;
+  pilot applied to main menu + settings dialog only.
+- Nine premium card designs + Fuse card back, English-only card text
+  with exact existing rules; species badges (FUSE/LUNA/MISO/BRAMBLE/
+  ZORA) keep cat pairs readable. Deck/discard honest piles preserved.
+- Table surface: dark emerald leather with realistic irregular cat
+  paw impressions (wandering trails, varied pressure), walnut/brass
+  frame preserved. Gameplay, AI, touch, Persian UI unchanged.
+- Tests: core 444, AI 881, table 60, UI smoke PASS.
+- Android v1.32 (code 33), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.32.apk` (32,191,737 bytes), sha256
+  b1e11c9c0f431253d813e43b9b6400dea1c57da743c8dab35a6c94ccb30b3680.
+- Snapshot note: card/character PNGs are binaries omitted from the
+  UTF-8 GitHub snapshot; restore `assets/` locally to rebuild.

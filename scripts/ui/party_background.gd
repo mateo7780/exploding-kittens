@@ -8,7 +8,9 @@ extends Control
 ## One warm upper-left light (EKShadow): cast shadow falls
 ## lower-right, light pool sits upper-left of centre, centre
 ## stays calm so cards are focal. Playful identity kept via
-## the faint engraved cat. Procedural + deterministic, drawn
+## natural paw impressions pressed into the leather as if a cat
+## walked across it (Phase 4; the old engraved cat emblem
+## painting is gone). Procedural + deterministic, drawn
 ## once per resize; no textures, no per-frame cost.
 
 func _init() -> void:
@@ -52,6 +54,99 @@ func _hash(n: int) -> float:
 	# Deterministic 0..1 from an integer (stable felt/wood texture).
 	var x := sin(float(n) * 127.1 + 311.7) * 43758.5453
 	return x - floor(x)
+
+## One natural paw impression pressed into soft leather.
+## Irregular lobed pads (never perfect ellipses), each toe with
+## its own depth, soft layered indentation: displaced-leather
+## bulge catching the upper-left light outside the print, a
+## shadowed upper-left inner wall, and a faint lit lower-right
+## inner wall. `pressure` 0..1 varies depth/size per step;
+## faint steps barely dent the grain.
+func _pad_pts(centre: Vector2, rx: float, ry: float, angle: float,
+		seed_i: int, lobe: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in 28:
+		var a := TAU * float(i) / 28.0
+		# Organic wobble: two low-frequency lobes + tiny hash noise,
+		# deterministic per pad so prints never look stamped.
+		var wob := 1.0 + lobe * sin(a * 3.0 + float(seed_i) * 1.7) \
+			+ lobe * 0.6 * sin(a * 5.0 - float(seed_i) * 0.9) \
+			+ (_hash(seed_i * 41 + i) - 0.5) * 0.05
+		# Slightly flattened heel side, fuller front.
+		var squash := 1.0 - 0.10 * maxf(sin(a), 0.0)
+		pts.append(centre + Vector2(cos(a) * rx * wob,
+			sin(a) * ry * wob * squash).rotated(angle))
+	return pts
+
+func _draw_pad(centre: Vector2, rx: float, ry: float, angle: float,
+		seed_i: int, depth: float) -> void:
+	# Displaced leather bulge around the dent: lit toward the
+	# upper-left light, shaded opposite, both very faint.
+	draw_colored_polygon(_pad_pts(centre + Vector2(-2.2, -2.6),
+		rx * 1.22, ry * 1.22, angle, seed_i, 0.05),
+		Color(0.42, 0.72, 0.54, 0.06 * depth))
+	draw_colored_polygon(_pad_pts(centre + Vector2(2.4, 2.8),
+		rx * 1.20, ry * 1.20, angle, seed_i, 0.05),
+		Color(0.0, 0.04, 0.026, 0.07 * depth))
+	# Soft indentation gradient: wide faint skirt to darker core.
+	for layer in 4:
+		var t := float(layer) / 3.0
+		var sc := lerpf(1.10, 0.72, t)
+		draw_colored_polygon(_pad_pts(centre, rx * sc, ry * sc,
+			angle, seed_i, 0.07),
+			Color(0.0, 0.05, 0.033, (0.04 + 0.06 * t) * depth))
+	# Inner walls: shadow upper-left, faint warm catch lower-right.
+	draw_colored_polygon(_pad_pts(centre + Vector2(-rx * 0.16, -ry * 0.18),
+		rx * 0.62, ry * 0.62, angle, seed_i + 7, 0.06),
+		Color(0.0, 0.035, 0.024, 0.085 * depth))
+	draw_colored_polygon(_pad_pts(centre + Vector2(rx * 0.20, ry * 0.24),
+		rx * 0.55, ry * 0.55, angle, seed_i + 13, 0.06),
+		Color(0.50, 0.80, 0.60, 0.05 * depth))
+	# Compressed grain creases hugging the dent.
+	for k in 5:
+		var a := angle + float(k) * TAU / 5.0 \
+			+ (_hash(seed_i * 53 + k) - 0.5) * 0.7
+		var dir := Vector2(cos(a), sin(a))
+		var r0 := Vector2(dir.x * rx, dir.y * ry).length() * 1.12
+		var p0 := centre + dir * r0
+		var p1 := centre + dir.rotated(0.35) * r0 * 1.28
+		draw_line(p0, p1, Color(0.0, 0.04, 0.027, 0.10 * depth),
+			1.4, true)
+
+func _draw_paw(centre: Vector2, radius: float, angle: float,
+		pressure: float, seed_i: int) -> void:
+	# Main pad: three merged lobes, asymmetric; toes in a shallow
+	# arc, outer toes smaller and set back, each pressed to a
+	# different depth. Toe splay widens slightly with pressure.
+	var spread := lerpf(0.92, 1.08, pressure)
+	var toes := [
+		[Vector2(-0.80, -0.16), 0.24, 0.32, -0.35],
+		[Vector2(-0.30, -0.55), 0.27, 0.37, -0.12],
+		[Vector2(0.24, -0.60), 0.28, 0.38, 0.10],
+		[Vector2(0.74, -0.30), 0.23, 0.31, 0.34],
+	]
+	for ti in toes.size():
+		var toe: Array = toes[ti]
+		var local: Vector2 = toe[0]
+		local.x *= spread
+		var jitter := Vector2(_hash(seed_i * 61 + ti * 3) - 0.5,
+			_hash(seed_i * 67 + ti * 5) - 0.5) * radius * 0.10
+		var tc := centre + (local * radius).rotated(angle) + jitter
+		var tdepth := pressure * (0.65 + 0.5 * _hash(seed_i * 71 + ti))
+		_draw_pad(tc, radius * float(toe[1]), radius * float(toe[2]),
+			angle + float(toe[3]), seed_i * 4 + ti, tdepth)
+	# Main pad lobes: centre lobe deepest, side lobes shallower.
+	var lobes := [
+		[Vector2(-0.34, 0.42), 0.34, 0.30, 0.75],
+		[Vector2(0.34, 0.40), 0.33, 0.29, 0.70],
+		[Vector2(0.0, 0.30), 0.46, 0.40, 1.0],
+	]
+	for li in lobes.size():
+		var lobe: Array = lobes[li]
+		var local: Vector2 = lobe[0]
+		var lc := centre + (local * radius).rotated(angle)
+		_draw_pad(lc, radius * float(lobe[1]), radius * float(lobe[2]),
+			angle, seed_i * 4 + 20 + li, pressure * float(lobe[3]))
 
 func _draw() -> void:
 	var w := size.x
@@ -203,16 +298,48 @@ func _draw() -> void:
 			top_half - Vector2(3.0 + t * 7.0, 3.0 + t * 7.0),
 			top_rad - 3.0 - t * 6.0),
 			Color(0, 0, 0, 0.14 - t * 0.022), 3.5, true)
-	# Engraved cat emblem, faint — playful identity, calm centre.
-	var ec := c + Vector2(0, top_half.y * 0.10)
-	var er := top_half.x * 0.42
-	var ink := Color(0.82, 0.68, 0.40, 0.08)
-	draw_arc(ec, er, 0, TAU, 64, ink, 3.0, true)
-	for sgn in [-1.0, 1.0]:
-		var ear := ec + Vector2(sgn * er * 0.62, -er * 0.72)
-		draw_polyline(PackedVector2Array([ear + Vector2(-er * 0.28, er * 0.28), ear + Vector2(sgn * er * 0.06, -er * 0.48), ear + Vector2(er * 0.30, er * 0.22)]), ink, 3.0, true)
-		draw_arc(ec + Vector2(sgn * er * 0.34, -er * 0.08), er * 0.11, 0, TAU, 24, ink, 3.0, true)
-	draw_arc(ec + Vector2(0, er * 0.28), er * 0.22, 0.15 * PI, 0.85 * PI, 24, ink, 3.0, true)
+	# Natural paw trails: a cat walked across the leather, so
+	# prints follow two wandering paths with alternating left /
+	# right steps offset from the path, irregular stride, slowly
+	# turning heading, and per-step size/pressure variation.
+	# Paths hug the calmer margins so the centre piles stay focal.
+	# Each entry: [x, y] in leather half-extents, pressure.
+	var trails := [
+		[[-0.86, 0.78, 0.55], [-0.68, 0.60, 0.85], [-0.74, 0.38, 0.7],
+			[-0.58, 0.20, 1.0], [-0.66, -0.02, 0.6], [-0.50, -0.20, 0.9],
+			[-0.58, -0.44, 0.75], [-0.42, -0.62, 0.5], [-0.48, -0.84, 0.35]],
+		[[0.84, -0.80, 0.35], [0.66, -0.63, 0.7], [0.80, -0.40, 0.5],
+			[0.60, -0.24, 0.9], [0.73, -0.03, 0.6], [0.57, 0.15, 0.85],
+			[0.66, 0.40, 0.45], [0.50, 0.58, 0.75], [0.58, 0.82, 0.28]],
+		[[-0.30, 0.88, 0.45], [-0.10, 0.74, 0.8], [0.08, 0.86, 0.6],
+			[0.26, 0.72, 0.35]],
+	]
+	var step_i := 0
+	for trail in trails:
+		for si in trail.size():
+			var step: Array = trail[si]
+			var pos := c + Vector2(float(step[0]) * top_half.x,
+				float(step[1]) * top_half.y)
+			# Heading from neighbours: the paw points along travel,
+			# with a small natural toe-out that alternates by foot.
+			var prev: Array = trail[maxi(si - 1, 0)]
+			var next: Array = trail[mini(si + 1, trail.size() - 1)]
+			var heading := Vector2(
+				(float(next[0]) - float(prev[0])) * top_half.x,
+				(float(next[1]) - float(prev[1])) * top_half.y)
+			var side := 1.0 if si % 2 == 0 else -1.0
+			var ang := heading.angle() + PI * 0.5 \
+				+ side * (0.10 + 0.12 * _hash(step_i * 37 + 3))
+			# Alternate feet sit either side of the path line.
+			pos += heading.normalized().orthogonal() * side \
+				* (7.0 + 7.0 * _hash(step_i * 43 + 5))
+			pos += Vector2(_hash(step_i * 47 + 7) - 0.5,
+				_hash(step_i * 59 + 9) - 0.5) * 14.0
+			var pressure := float(step[2])
+			var radius := (30.0 + 9.0 * pressure) \
+				* (0.92 + 0.16 * _hash(step_i * 83 + 1))
+			_draw_paw(pos, radius, ang, pressure, step_i + 1)
+			step_i += 1
 	# --- vignette + top light falloff ---
 	for i in 14:
 		var t := float(i) / 13.0

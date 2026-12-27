@@ -1049,11 +1049,18 @@ func _refresh_sound_toggle() -> void:
 func _open_settings() -> void:
 	_click()
 	_clear_box(_settings_box)
-	_settings_box.add_child(_label("⚙️ تنظیمات", 36, true))
+	# Phase 4 pilot dialog: design-system frame, same behaviour.
+	var _dlg_panel := _settings_overlay.get_child(0).get_child(0) as PanelContainer
+	_dlg_panel.add_theme_stylebox_override("panel", EKDesign.dialog())
+	_settings_box.add_theme_constant_override("separation", EKDesign.SPACE_MD)
+	var _dlg_title := _label("⚙️ تنظیمات", EKDesign.TYPE_TITLE, true)
+	EKDesign.apply_label(_dlg_title, EKDesign.TYPE_TITLE, _font_bold)
+	_settings_box.add_child(_dlg_title)
 	_sound_toggle_btn = _big_button("", C_SURFACE_2)
 	_sound_toggle_btn.custom_minimum_size = Vector2(0, 84)
 	_sound_toggle_btn.pressed.connect(func() -> void:
 		set_sound_enabled(not sound_enabled))
+	EKDesign.apply_button(_sound_toggle_btn, EKDesign.ButtonKind.SECONDARY, _font_bold)
 	_settings_box.add_child(_sound_toggle_btn)
 	_refresh_sound_toggle()
 	_settings_box.add_child(_label(
@@ -1073,8 +1080,10 @@ func _open_settings() -> void:
 			_return_to_table() # edit mode holds the table stage
 			_rebuild_table()
 			_drive())
+	EKDesign.apply_button(layout_btn, EKDesign.ButtonKind.GHOST, _font_bold)
 	_settings_box.add_child(layout_btn)
 	var close := _big_button("✅ بستن", C_TEAL)
+	EKDesign.apply_button(close, EKDesign.ButtonKind.PRIMARY, _font_bold)
 	close.pressed.connect(func() -> void:
 		_settings_overlay.visible = false
 		_click()
@@ -1559,13 +1568,19 @@ func _build_menu() -> void:
 		margin.add_theme_constant_override("margin_" + side, 28)
 	_menu_panel.add_child(margin)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 16)
+	box.add_theme_constant_override("separation", EKDesign.SPACE_MD)
 	margin.add_child(box)
 
 	box.add_child(_label("🐱💥", 72))
-	box.add_child(_label("Exploding Cats", 54, true))
-	box.add_child(_label("گربه‌های انفجاری — بازی کارتی آفلاین", 28, true))
-	box.add_child(_label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", 22))
+	var _brand := _label("Exploding Cats", EKDesign.TYPE_DISPLAY, true)
+	EKDesign.apply_label(_brand, EKDesign.TYPE_DISPLAY, _font_bold)
+	box.add_child(_brand)
+	var _subtitle := _label("گربه‌های انفجاری — بازی کارتی آفلاین", EKDesign.TYPE_HEADING, true)
+	EKDesign.apply_label(_subtitle, EKDesign.TYPE_HEADING, _font_bold)
+	box.add_child(_subtitle)
+	var _intro := _label("🪑 حالت میز: گوشی وسط میز می‌ماند و هرکس دکمهٔ «نه!»ی خودش را دارد. برای هر صندلی انسان یا ربات (با سختی دلخواه) انتخاب کن.", EKDesign.TYPE_BODY)
+	EKDesign.apply_label(_intro, EKDesign.TYPE_BODY, null, true)
+	box.add_child(_intro)
 
 	var count_row := HBoxContainer.new()
 	count_row.add_theme_constant_override("separation", 14)
@@ -1573,8 +1588,8 @@ func _build_menu() -> void:
 	var count_label := _label("تعداد بازیکن:", 26, true)
 	count_row.add_child(count_label)
 	_count_option = OptionButton.new()
-	_count_option.custom_minimum_size = Vector2(150, 64)
-	_count_option.add_theme_font_size_override("font_size", 28)
+	_count_option.custom_minimum_size = Vector2(150, EKDesign.TOUCH_MIN)
+	EKDesign.apply_selector(_count_option, _font_bold, EKDesign.TYPE_HEADING)
 	for n in range(2, 6):
 		_count_option.add_item(fa_num(n) + " نفر", n)
 	_count_option.selected = 1 # 3 players
@@ -1590,7 +1605,8 @@ func _build_menu() -> void:
 	_rebuild_slots()
 
 	var start := _big_button("🎮 شروع بازی", C_RED)
-	start.custom_minimum_size = Vector2(0, 88)
+	start.custom_minimum_size = Vector2(0, EKDesign.TOUCH_PRIMARY)
+	EKDesign.apply_button(start, EKDesign.ButtonKind.PRIMARY, _font_bold, 32)
 	start.pressed.connect(func() -> void:
 		_click()
 		_start_from_menu())
@@ -1598,12 +1614,13 @@ func _build_menu() -> void:
 
 	var settings_btn := _big_button("⚙️ تنظیمات", C_SURFACE_2)
 	settings_btn.custom_minimum_size = Vector2(0, 72)
+	EKDesign.apply_button(settings_btn, EKDesign.ButtonKind.SECONDARY, _font_bold)
 	settings_btn.pressed.connect(_open_settings)
 	box.add_child(settings_btn)
 
 	var how := PanelContainer.new()
 	how.mouse_filter = Control.MOUSE_FILTER_IGNORE # drag scrolls help
-	how.add_theme_stylebox_override("panel", _panel_style(C_SURFACE))
+	how.add_theme_stylebox_override("panel", EKDesign.panel())
 	var how_label := _label(HOW_TO_PLAY, 21, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	how.add_child(how_label)
 	box.add_child(how)
@@ -1641,6 +1658,7 @@ func _rebuild_slots() -> void:
 		# v1.31: tap avatar to cycle five characters (duplicates allowed).
 		var av_btn := Button.new()
 		av_btn.custom_minimum_size = Vector2(84, 84)
+		EKDesign.apply_button(av_btn, EKDesign.ButtonKind.GHOST, _font_bold)
 		av_btn.tooltip_text = "انتخاب آواتار — نگه دار"
 		var av := EKCatAvatar.new(_slot_avatars[i] % EKCatAvatar.AVATAR_COUNT, Vector2(76, 76))
 		av.position = Vector2(4, 4)
@@ -1653,8 +1671,8 @@ func _rebuild_slots() -> void:
 		row.add_child(av_btn)
 		var name_edit := LineEdit.new()
 		name_edit.text = _slot_names[i]
-		name_edit.custom_minimum_size = Vector2(170, 64)
-		name_edit.add_theme_font_size_override("font_size", 24)
+		name_edit.custom_minimum_size = Vector2(170, EKDesign.TOUCH_MIN)
+		EKDesign.apply_selector(name_edit, _font_bold, 24)
 		name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		var idx := i
 		name_edit.text_changed.connect(func(t: String) -> void:
@@ -1663,9 +1681,9 @@ func _rebuild_slots() -> void:
 		# v1.13: every seat freely human or bot (difficulty) —
 		# table mode is the only mode, bots included.
 		var kind := OptionButton.new()
-		kind.custom_minimum_size = Vector2(260, 64)
+		kind.custom_minimum_size = Vector2(260, EKDesign.TOUCH_MIN)
 		kind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		kind.add_theme_font_size_override("font_size", 23)
+		EKDesign.apply_selector(kind, _font_bold, 23)
 		for k in KIND_LABELS.size():
 			kind.add_item(KIND_LABELS[k], k)
 		kind.selected = _slot_kinds[i]
@@ -8219,6 +8237,42 @@ func run_smoke() -> bool:
 		failures.append("phase3 duplicate top-header avatar present")
 	if not header_gold_name:
 		failures.append("phase3 current-player gold name missing")
+	# Phase 4 premium cards: all nine designs + back load, printed
+	# text data is English-only, cat variants carry distinct chips,
+	# and no Persian strip is drawn on any card face.
+	for cname4 in ["exploding_kitten", "defuse", "attack", "skip",
+			"favor", "shuffle", "see_the_future", "cat_card", "nope"]:
+		if EKCardCatalog.texture_for({"name": cname4, "variant": 0}) == null:
+			failures.append("phase4 card texture missing " + cname4)
+		var den4 := String(EKCardCatalog.info(cname4).get("desc_en", ""))
+		if den4 == "":
+			failures.append("phase4 desc_en missing " + cname4)
+		for ch4 in den4:
+			if ch4.unicode_at(0) >= 0x600 and ch4.unicode_at(0) <= 0x6FF:
+				failures.append("phase4 Persian in card text " + cname4)
+	if EKCardCatalog.back_texture() == null:
+		failures.append("phase4 card back missing")
+	var chips4 := {}
+	for v4 in 5:
+		var chip4 := EKCardCatalog.variant_en(
+			{"name": "cat_card", "variant": v4})
+		if chip4 == "" or chips4.has(chip4):
+			failures.append("phase4 cat variant chip not distinct %d" % v4)
+		chips4[chip4] = true
+	var probe_card4 := EKCardView.new(
+		{"name": "cat_card", "variant": 2}, false, Vector2(208, 291))
+	add_child(probe_card4)
+	var chip_label4: Label = probe_card4.get("_chip")
+	if chip_label4 == null or not chip_label4.visible \
+			or chip_label4.text != "MISO":
+		failures.append("phase4 cat chip not shown on card")
+	probe_card4.queue_free()
+	var probe_back4 := EKCardView.new({}, true, Vector2(214, 300))
+	add_child(probe_back4)
+	var back_chip4: Label = probe_back4.get("_chip")
+	if back_chip4 != null and back_chip4.visible:
+		failures.append("phase4 chip leaked onto card back")
+	probe_back4.queue_free()
 	var game_gauge: EKKittenGauge = _pile_widgets.get("gauge")
 	if game_gauge == null or game_gauge.connector_to == Vector2.ZERO:
 		failures.append("v1.20 dotted gauge connector missing")
