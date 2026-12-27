@@ -196,17 +196,19 @@ var _explosion_time_left := 0.0
 # text, only a draining bar. Pressing your own coloured circle stops
 # the 3s reaction bar and starts a 4s claim timer to draw out and
 # play your Nope (hand opens identically for a bluff, peek-anchor
-# gated); expiry resolves the original action. Favor victim: shown
-# on the table, hand hidden until their finger opens it, 5s to give
-# a card or the engine gives a random one.
+# gated); expiry resolves the original action. Favor target
+# (v1.27, Hosein): NO timer at all — the game waits, goes straight
+# to the target's private view, and only the target chooses which
+# card to give (thumb-gated hand, prompt banner always visible).
 const NOPE_CLAIM_SEC := 4.0
-const STEAL_GIVE_SEC := 5.0
 var _claim_pid := -1 # player who pressed their circle (claim timer)
 var _claim_time_left := 0.0
 var _claim_used := {} # pending signature -> {pid:true}; one claim each
-var _steal_pid := -1 # Favor victim on the 5s give timer
-var _steal_time_left := 0.0
-var _steal_opened := false # victim pressed own circle: private hand
+var _steal_pid := -1 # Favor target who must choose a card (no timer)
+var _steal_opened := false # target is in their private give view
+var _last_transfer: Dictionary = {} # v1.27 smoke: {from,to,face_down}
+var _transfer_view: Control = null
+var _transfer_until_msec := 0 # public-stage hold while card flies
 var _stage_bar: ProgressBar # top draining bar (claim / steal)
 # --- v1.10: per-player thumb zone + no blocking pass window. The
 # dragged-out card stays visible after the thumb lifts while the
@@ -649,7 +651,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 					cvb.rotation_degrees = float(_fan_targets[cid]["rot"])
 			_fan_press(_card_strip_global(1001), _card_in_hand(1001))
 			_fan_motion(_card_strip_global(1007), Vector2(300, 0))
-		"tablepending", "claim", "steal":
+		"tablepending", "claim", "steal", "transfer":
 			# v1.9 table stage: bar + coloured circles, claim, steal.
 			fast_mode = false
 			start_game(_table_demo_configs(), 20261226,
@@ -668,7 +670,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 				press_nope_button(1)
 				_claim_time_left = 2.6
 				_peek_anchor_down()
-			elif state_name == "steal":
+			elif state_name in ["steal", "transfer"]:
 				# Resolve favor, choose victim 1: steal bar starts.
 				engine.advance_time(100000)
 				_drain_events_to_log()
@@ -677,8 +679,20 @@ func _setup_screenshot_state(state_name: String) -> void:
 				var acting := engine.acting_player_id()
 				apply_ui_action({"type": "choose_target",
 					"player_id": acting, "target_id": 1})
-				_steal_time_left = 3.4
-				_refresh_table()
+				# v1.27: Favor goes to the target's private view,
+				# prompt banner up, hand thumb-gated, no timer bar.
+				_peek_anchor_down()
+				_refresh()
+				if state_name == "transfer":
+					# Target gives a card: face-down transfer flies
+					# seat 1 -> seat 0 across the public table.
+					await get_tree().create_timer(0.3).timeout
+					var give127: int = engine.state \
+						.player_by_id(1).hand[0].id
+					apply_ui_action({"type": "give_card",
+						"player_id": 1, "card_id": give127})
+					await get_tree().create_timer(0.18).timeout
+					get_tree().paused = true # freeze mid-flight for capture
 		"turnbanner", "heldcard":
 			# v1.10: no pass window — banner + thumb zone; held card
 			# stays out after the thumb lifts, rest of hand hidden.
@@ -1756,6 +1770,8 @@ func _build_game() -> void:
 	_give_banner.offset_right = 320
 	_give_banner.offset_top = 300
 	_give_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_give_banner.z_index = 300
+	_give_banner.z_as_relative = false
 	_give_label = _label("", 24, true)
 	_give_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_give_banner.add_child(_give_label)
@@ -2334,10 +2350,7 @@ func _refresh_table() -> void:
 		# v1.9: no guide text on the table stage. Steal victim is
 		# shown by their highlighted profile + draining bar only.
 		_table_center_label.text = ""
-		_table_bar.visible = _steal_pid >= 0 and not _steal_opened
-		if _table_bar.visible:
-			_table_bar.max_value = STEAL_GIVE_SEC
-			_table_bar.value = maxf(0.0, _steal_time_left)
+		_table_bar.visible = false # v1.27: Favor choice has no timer
 		# v1.18 (Hosein): no «من X هستم» button/dialog at all — the
 		# acting human's private view opens automatically (_drive_table);
 		# banner + thumb zone identify them, hand stays thumb-gated.
@@ -2399,6 +2412,8 @@ func _enter_private_view(pid: int) -> void:
 	_picked_up_for = pid
 	viewer_id = pid
 	_table_panel.visible = false
+	if _table_bar != null:
+		_table_bar.visible = false # no stale Nope bar in private view
 	_game_panel.visible = true
 	if human_count() > 1:
 		_show_turn_banner(pid)
@@ -2452,8 +2467,8 @@ func press_nope_button(pid: int) -> bool:
 		var tween := create_tween().bind_node(btn)
 		tween.tween_property(btn, "scale", Vector2(1.14, 1.14), 0.09)
 		tween.tween_property(btn, "scale", Vector2.ONE, 0.13)
-	# v1.9 steal: victim pressing their own circle opens their hand
-	# privately (peek-anchor gated); the 5s bar keeps draining.
+	# Favor target pressing their own circle opens their hand
+	# privately (peek-anchor gated). v1.27: no timer runs.
 	if game_mode == "table" and _steal_pid == pid and not _steal_opened:
 		_close_peek() # hand hidden until the anchor finger is placed
 		_steal_opened = true
@@ -2529,33 +2544,12 @@ func _claim_expired() -> void:
 	_drive()
 
 
-## v1.9 steal expiry: victim gave nothing in 5s, engine gives a
-## random card from their hand to the thief.
-func _steal_expired() -> void:
-	if _steal_pid < 0 or engine == null \
-			or engine.state.stage != EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
-		_steal_pid = -1
-		return # idempotent / stage already moved on
-	var pid := _steal_pid
-	_steal_pid = -1
-	_steal_time_left = 0.0
-	_steal_opened = false
-	_close_peek()
-	if engine == null or pid < 0:
-		return
-	var moves: Array = []
-	for m in engine.legal_moves(pid):
-		if String(m.get("type", "")) == "give_card":
-			moves.append(m)
-	if not moves.is_empty():
-		apply_ui_action(moves[randi() % moves.size()])
-	else:
-		_refresh()
-		_drive()
 
-
-## Start the steal timer when a human Favor victim must give a card
-## in table mode. Phone stays centre-table; victim shown, hand hidden.
+## v1.27 (Hosein): Favor choice has NO timer and is never automatic
+## for a human. The game waits and goes straight to the target
+## player's private view; the prompt banner tells them to choose a
+## card, their hand stays thumb-gated, and nothing moves until they
+## give one. A bot target chooses through the normal AI drive.
 func _maybe_start_steal() -> void:
 	if game_mode != "table" or engine == null or _steal_pid >= 0:
 		return
@@ -2565,12 +2559,12 @@ func _maybe_start_steal() -> void:
 	if acting < 0 or not is_human(acting):
 		return
 	_steal_pid = acting
-	_steal_time_left = STEAL_GIVE_SEC
-	_steal_opened = false
-	if not table_public:
-		_return_to_table()
-	else:
-		_rebuild_table()
+	_steal_opened = true
+	_close_peek() # hand hidden until the target holds their thumb
+	selected_ids.clear()
+	_enter_private_view(acting)
+	_sig_overlays = ""
+	_refresh()
 
 
 func _show_menu() -> void:
@@ -2589,8 +2583,8 @@ func _show_menu() -> void:
 	_claim_time_left = 0.0
 	_claim_used.clear()
 	_steal_pid = -1
-	_steal_time_left = 0.0
 	_steal_opened = false
+	_transfer_until_msec = 0
 	_edit_layout = false
 	viewer_id = -1
 	_close_peek()
@@ -2666,7 +2660,6 @@ func start_game(p_configs: Array, seed_value := 0,
 	_claim_time_left = 0.0
 	_claim_used.clear()
 	_steal_pid = -1
-	_steal_time_left = 0.0
 	_steal_opened = false
 	_pending_ms_accum = 0.0
 	_drag = {}
@@ -3237,7 +3230,6 @@ func _progress_watchdog(delta: float) -> void:
 	if _steal_pid >= 0 and engine.state.stage \
 			!= EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
 		_steal_pid = -1
-		_steal_time_left = 0.0
 		_steal_opened = false
 		recovered = true
 	if _defuse_phase != "" and engine.state.stage \
@@ -3331,6 +3323,10 @@ func _progress_watchdog(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_progress_watchdog(delta)
+	if _transfer_until_msec > 0 and engine != null \
+			and Time.get_ticks_msec() >= _transfer_until_msec:
+		_transfer_until_msec = 0
+		_drive() # transfer landed: turn flows on
 	# v1.18 scroll momentum (fling) with exponential decay.
 	for i in range(_scroll_momentum.size() - 1, -1, -1):
 		var m: Dictionary = _scroll_momentum[i]
@@ -3424,16 +3420,12 @@ func _process(delta: float) -> void:
 		_explosion_time_left -= delta * (4.0 if fast_mode else 1.0)
 		if _explosion_time_left <= 0.0:
 			_finish_explosion_summary()
-	# v1.9 claim / steal draining bars (bar only, no text).
+	# v1.9 claim draining bar (bar only, no text). Favor: no bar.
 	if _stage_bar != null:
 		if _claim_pid >= 0:
 			_stage_bar.visible = true
 			_stage_bar.max_value = NOPE_CLAIM_SEC
 			_stage_bar.value = maxf(0.0, _claim_time_left)
-		elif _steal_pid >= 0 and _steal_opened:
-			_stage_bar.visible = true
-			_stage_bar.max_value = STEAL_GIVE_SEC
-			_stage_bar.value = maxf(0.0, _steal_time_left)
 		else:
 			_stage_bar.visible = false
 	if _claim_pid >= 0 and engine != null and engine.pending_open() \
@@ -3441,16 +3433,6 @@ func _process(delta: float) -> void:
 		_claim_time_left -= delta * (20.0 if fast_mode else 1.0)
 		if _claim_time_left <= 0.0:
 			_claim_expired()
-			return
-	if _steal_pid >= 0 and engine != null and not _game_paused() \
-			and engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
-		_steal_time_left -= delta * (20.0 if fast_mode else 1.0)
-		if _table_bar != null and is_instance_valid(_table_bar) \
-				and _table_panel.visible and not _steal_opened:
-			_table_bar.max_value = STEAL_GIVE_SEC
-			_table_bar.value = maxf(0.0, _steal_time_left)
-		if _steal_time_left <= 0.0:
-			_steal_expired()
 			return
 	# v1.7 Nope freeze countdown numbers (overlay + table centre).
 	if engine != null and engine.pending_open():
@@ -3574,13 +3556,21 @@ func _drive() -> void:
 ## reaction window; Favor's target then picks up privately, a cat-pair
 ## target never does.
 func _drive_table() -> void:
-	# v1.9: claim private view / opened steal hand drive themselves;
-	# their timers run in _process. Unopened steal waits on table.
+	# Claim private view drives itself (its timer runs in _process).
+	# v1.27 Favor: the target's private give view drives itself and
+	# the game simply waits — no timer, no random card, ever.
 	if _claim_pid >= 0 or (_steal_pid >= 0 and _steal_opened):
 		_refresh()
 		return
 	_maybe_start_steal()
 	if _steal_pid >= 0:
+		_refresh()
+		return
+	# v1.27: hold the public table while a transferred card flies
+	# seat -> seat; then the turn flows on (private view / bot).
+	if _transfer_until_msec > 0 \
+			and Time.get_ticks_msec() < _transfer_until_msec \
+			and not engine.pending_open():
 		if not table_public:
 			_return_to_table()
 		else:
@@ -3797,7 +3787,6 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 			_claim_time_left = 0.0
 		if String(action.get("type", "")) == "give_card":
 			_steal_pid = -1
-			_steal_time_left = 0.0
 			_steal_opened = false
 		# v1.7 Peek: after playing the hand closes and the phone
 		# becomes the public stage again (Nope window etc.).
@@ -4037,7 +4026,7 @@ func _refresh_players(view: Dictionary) -> void:
 
 
 func _refresh_status(view: Dictionary) -> void:
-	if _claim_pid >= 0 or (_steal_pid >= 0 and _steal_opened):
+	if _claim_pid >= 0:
 		_status_label.text = "" # v1.9: bar only, no guide text
 		return
 	if engine.state.phase == EKGameState.PHASE_GAME_OVER:
@@ -6074,6 +6063,7 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 1100 # above overlays: drawer must see the insert
 	view.z_as_relative = false
+	view.size = rect.size
 	view.position = start
 	view.pivot_offset = rect.size * 0.5
 	add_child(view)
@@ -6155,6 +6145,82 @@ func _animate_bot_draw(pid: int) -> void:
 	tw.parallel().tween_property(view, "scale", Vector2(0.55, 0.55), dur)
 	tw.tween_property(view, "modulate:a", 0.0, 0.15)
 	tw.tween_callback(view.queue_free)
+
+
+## v1.27: a card changing hands (Favor give, cat-pair steal) flies
+## face-down across the public stage from the giver's seat to the
+## receiver's seat, with a «از X به Y» label — clear who gave to
+## whom, and the card face never leaks to the table.
+func _seat_centre(pid: int) -> Vector2:
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(720, 1280)
+	if _seat_positions.has(pid):
+		return (_seat_positions[pid] as Vector2) * vp
+	return Vector2(vp.x * (0.2 + 0.6 * float(maxi(0, pid))
+		/ float(maxi(1, configs.size() - 1))), vp.y * 0.16)
+
+
+func _animate_card_transfer(from_pid: int, to_pid: int) -> void:
+	if from_pid < 0 or to_pid < 0 or from_pid == to_pid \
+			or engine == null:
+		return
+	_last_transfer = {"from": from_pid, "to": to_pid,
+		"face_down": true}
+	if _turn_banner != null:
+		_turn_banner.visible = false # stale giver banner off stage
+		_turn_banner_time = 0.0
+	var size := Vector2(120, 168)
+	var start := _seat_centre(from_pid) - size * 0.5
+	var dest := _seat_centre(to_pid) - size * 0.5
+	var vp := get_viewport_rect().size
+	# Route through the public centre stage so the flight is
+	# visible even between two top seats (never behind the banner).
+	var mid := Vector2((start.x + dest.x) * 0.5,
+		maxf((start.y + dest.y) * 0.5 - 40.0, vp.y * 0.30))
+	var view := EKCardView.new({}, true, size) # face-down, always
+	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	view.z_index = 216
+	view.z_as_relative = false
+	view.size = size # root Control: minimum size alone renders 0x0
+	view.position = start
+	view.pivot_offset = size * 0.5
+	view.scale = Vector2(0.7, 0.7)
+	add_child(view)
+	_transfer_view = view
+	var tag := _label("🃏 از %s به %s" % [player_label(from_pid),
+		player_label(to_pid)], 24, true)
+	tag.z_index = 217
+	tag.z_as_relative = false
+	tag.size = Vector2(360, 40)
+	tag.position = start + Vector2(size.x * 0.5 - 180, -72)
+	add_child(tag)
+	var dur := 0.05 if fast_mode else 0.85
+	_transfer_until_msec = Time.get_ticks_msec() \
+		+ int((dur + 0.12) * 1000.0)
+	var tw := create_tween().bind_node(view)
+	tw.set_parallel(true)
+	tw.tween_property(view, "position", mid, dur * 0.5) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(view, "scale", Vector2.ONE, dur * 0.5)
+	tw.tween_property(view, "rotation_degrees", 8.0, dur * 0.5)
+	tw.tween_property(tag, "position",
+		mid + Vector2(size.x * 0.5 - 180, -72), dur * 0.5)
+	tw.chain().set_parallel(true)
+	tw.tween_property(view, "position", dest, dur * 0.5) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_property(view, "scale", Vector2(0.7, 0.7), dur * 0.5)
+	tw.tween_property(view, "rotation_degrees", 0.0, dur * 0.5)
+	tw.tween_property(tag, "position",
+		dest + Vector2(size.x * 0.5 - 180, -72), dur * 0.5)
+	tw.chain().tween_interval(0.12 if not fast_mode else 0.01)
+	tw.tween_callback(func() -> void:
+		if is_instance_valid(view):
+			view.queue_free()
+		if is_instance_valid(tag):
+			tag.queue_free()
+		if _transfer_view == view:
+			_transfer_view = null)
 
 
 # ------------------------------------------------------- kitten reveal
@@ -6300,12 +6366,21 @@ func _refresh_overlays(view: Dictionary) -> void:
 		and _defuse_phase == "position"
 	if _defuse_overlay.visible and rebuild:
 		_build_defuse(view)
-	_give_banner.visible = human_stage \
-		and stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE \
-		and _steal_pid < 0
+	# v1.27: the Favor prompt shows even before the thumb is held
+	# (hand stays hidden); Hosein: «هیچ جا نگفت کارتش رو انتخاب کنه».
+	_give_banner.visible = acting >= 0 and is_human(acting) \
+		and viewer_id == acting and _cover_mode == "" \
+		and _kitten_reveal.is_empty() and not engine.pending_open() \
+		and not (game_mode == "table" and table_public) \
+		and stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE
 	if _give_banner.visible:
-		_give_label.text = "🙏 %s، یک کارت از دستت انتخاب کن و «این کارت را بده» را بزن." \
-			% player_label(acting)
+		# Below the piles/gauge, above the hand — never under gauge.
+		_give_banner.offset_top = get_viewport_rect().size.y * 0.535
+		var requester := int(engine.state.stage_data.get(
+			"requester_id", -1))
+		_give_label.text = "🙏 %s از %s «لطف» خواست.\n%s، شستت رو نگه دار و کارتی که می‌خوای بدی رو انتخاب کن." \
+			% [player_label(requester), player_label(acting),
+				player_label(acting)]
 	_result_overlay.visible = engine.state.phase == EKGameState.PHASE_GAME_OVER \
 		and _pending_explosion.is_empty()
 	if _result_overlay.visible:
@@ -6576,6 +6651,15 @@ func _drain_events_to_log() -> void:
 			# v1.7: 5s explosion summary after any elimination.
 			_pending_explosion = {"player_id":
 				int(event.get("player_id", -1))}
+		# v1.27: public transfer animation (Favor give / steal) —
+		# face-down card flies giver seat -> receiver seat, labelled
+		# who -> who, card face never shown to the table.
+		if String(event.get("type", "")) == "card_given":
+			_animate_card_transfer(int(event.get("player_id", -1)),
+				int(event.get("requester_id", -1)))
+		elif String(event.get("type", "")) == "card_stolen":
+			_animate_card_transfer(int(event.get("target_id", -1)),
+				int(event.get("player_id", -1)))
 		if String(event.get("type", "")) == "kitten_drawn":
 			_clear_pull_card()
 			_draw_anim_from = Vector2.INF
@@ -7439,7 +7523,6 @@ func run_smoke() -> bool:
 	_claim_pid = -1
 	_claim_expired()
 	_steal_pid = -1
-	_steal_expired()
 	_defuse_expired(0)
 	if engine.state.discard_pile.size() != discard_race:
 		failures.append("v1.12 stale timer expiry changed state")
@@ -7624,7 +7707,7 @@ func run_smoke() -> bool:
 		failures.append("v1.18 menu surface not touch-scrollable: %s" % str(hit_h))
 
 	# --- v1.9 table stage: bar-only pending, coloured circles,
-	# 4s claim (real + bluff), 5s steal give / random on expiry.
+	# 4s claim (real + bluff). Favor give: v1.27 no timer (below).
 	fast_mode = false # real 3s/4s/5s timers; actions below are instant
 	start_game(_table_demo_configs(), 20261226, PENDING_WINDOW_MS,
 		"table", [0, 1, 2, 3])
@@ -7678,8 +7761,9 @@ func run_smoke() -> bool:
 	await get_tree().process_frame
 	if engine.pending_open():
 		failures.append("v1.25 resumed window did not resolve")
-	# Steal: fresh favor (the first was noped), resolve, choose
-	# victim -> 5s bar on the table.
+	# Favor: fresh favor (the first was noped), resolve, choose
+	# target -> v1.27: straight to target's private view, prompt
+	# banner, NO timer bar, game waits for their choice.
 	var favor_actor := engine.acting_player_id()
 	engine.state.player_by_id(favor_actor).hand.append(
 		EKCard.new(962, EKCard.FAVOR, 0))
@@ -7695,12 +7779,26 @@ func run_smoke() -> bool:
 	apply_ui_action({"type": "choose_target", "player_id": favor_actor,
 		"target_id": 1})
 	await get_tree().process_frame
-	if _steal_pid != 1 or not table_public or not _table_bar.visible:
-		failures.append("v1.9 steal victim/bar not shown on table")
-	press_nope_button(1)
+	if _steal_pid != 1 or table_public or not _game_panel.visible \
+			or viewer_id != 1 or not _steal_opened:
+		failures.append("v1.27 favor did not go to target private view")
+	if _table_bar.visible or _stage_bar.visible:
+		failures.append("v1.27 favor timer bar still shown")
+	if not _give_banner.visible or not ("لطف" in _give_label.text) \
+			or not ("انتخاب کن" in _give_label.text):
+		failures.append("v1.27 favor prompt banner missing: "
+			+ _give_label.text)
+	if _hand_box.visible:
+		failures.append("v1.27 favor hand must stay hidden until thumb")
+	# No timer: waiting (even fast-forwarded) changes nothing.
+	var favor_hand_before: int = engine.state.player_by_id(1).hand_size()
+	for wait127 in 30:
+		_process(1.0)
 	await get_tree().process_frame
-	if not _steal_opened or _hand_box.visible:
-		failures.append("v1.9 steal hand must stay hidden until finger")
+	if engine.state.stage != EKGameState.STAGE_CHOOSE_CARD_TO_GIVE \
+			or engine.state.player_by_id(1).hand_size() \
+				!= favor_hand_before or _steal_pid != 1:
+		failures.append("v1.27 favor auto-gave a card without choice")
 	_peek_anchor_down()
 	await get_tree().process_frame
 	var give_id := int(_ordered_hand(1, engine.view_for(1)["players"][1]
@@ -7709,7 +7807,14 @@ func run_smoke() -> bool:
 	await get_tree().process_frame
 	if _steal_pid != -1 or engine.state.player_by_id(favor_actor) \
 			.hand_size() != thief_size + 1:
-		failures.append("v1.9 steal give did not transfer a card")
+		failures.append("v1.27 favor give did not transfer chosen card")
+	if engine.acting_player_id() != favor_actor \
+			or engine.state.current_player_id() != favor_actor:
+		failures.append("v1.27 favor did not return turn to requester")
+	if int(_last_transfer.get("from", -1)) != 1 \
+			or int(_last_transfer.get("to", -1)) != favor_actor \
+			or not bool(_last_transfer.get("face_down", false)):
+		failures.append("v1.27 favor transfer animation missing/leaky")
 	fast_mode = true
 	# --- v1.14: single arrow, no guide panel, swapped piles,
 	# higher browse lift, no repetitive chance text.
@@ -8005,6 +8110,10 @@ func run_smoke() -> bool:
 	await get_tree().process_frame
 	if _target_overlay.visible:
 		failures.append("v1.22 steal target window stuck after choice")
+	if int(_last_transfer.get("from", -1)) != 1 \
+			or int(_last_transfer.get("to", -1)) != 0 \
+			or not bool(_last_transfer.get("face_down", false)):
+		failures.append("v1.27 steal transfer animation missing/leaky")
 	# Favor target: same public, thumb-free, hand-hidden behaviour.
 	setup_target_game.call([
 		EKCard.new(1711, EKCard.FAVOR, 0),
@@ -8032,8 +8141,10 @@ func run_smoke() -> bool:
 	apply_ui_action({"type": "choose_target", "player_id": 0,
 		"target_id": 1})
 	await get_tree().process_frame
-	if _target_overlay.visible or _steal_pid != 1:
-		failures.append("v1.22 favor choice did not start private give")
+	if _target_overlay.visible or _steal_pid != 1 \
+			or viewer_id != 1 or table_public \
+			or not _give_banner.visible or _hand_box.visible:
+		failures.append("v1.27 favor choice did not start private give")
 	_steal_pid = -1
 	_steal_opened = false
 	# See the Future stays PRIVATE: hidden without thumb, thumb opens.
@@ -8889,6 +9000,95 @@ func run_smoke() -> bool:
 		if engine.state.phase != EKGameState.PHASE_GAME_OVER \
 				or engine.state.winner_id < 0:
 			failures.append("v1.26 all-bot game did not finish steps=%d stage=%s" % [steps126, engine.state.stage])
+	# v1.27 edge: bot Favor target chooses itself (no human prompt,
+	# no timer); turn returns to the human requester.
+	fast_mode = true
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "ai", "difficulty": "hard", "name": "ربات"},
+	], 12701, 400, "table", [0, 1])
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	engine.state.player_by_id(0).hand = [EKCard.new(3700, EKCard.FAVOR, 0)]
+	engine.state.player_by_id(1).hand = [EKCard.new(3701, EKCard.SKIP, 0),
+		EKCard.new(3702, EKCard.DEFUSE, 0)]
+	_enter_private_view(0)
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 3700})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	for wait127b in 100:
+		await get_tree().create_timer(0.02).timeout
+		if engine.state.stage == EKGameState.STAGE_NONE:
+			break
+	if engine.state.stage != EKGameState.STAGE_NONE \
+			or engine.state.player_by_id(0).hand_size() != 1 \
+			or engine.state.player_by_id(1).hand_size() != 1 \
+			or engine.acting_player_id() != 0 or _steal_pid >= 0 \
+			or _give_banner.visible:
+		failures.append("v1.27 bot favor target did not choose/return")
+	# v1.27 edge: sole-human target (bot requester) — prompt + hand
+	# visible without thumb (no other human to hide from), waits.
+	start_game([
+		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+		{"kind": "human", "difficulty": "", "name": "الف"},
+	], 12702, 400, "table", [0, 1])
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	engine.state.player_by_id(0).hand = [EKCard.new(3710, EKCard.FAVOR, 0)]
+	engine.state.player_by_id(1).hand = [EKCard.new(3711, EKCard.SKIP, 0),
+		EKCard.new(3712, EKCard.DEFUSE, 0)]
+	table_public = true
+	_table_panel.visible = true
+	_game_panel.visible = false
+	_rebuild_table()
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 3710})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	if _steal_pid != 1 or viewer_id != 1 or table_public \
+			or not _give_banner.visible or not _hand_box.visible \
+			or _stage_bar.visible or _table_bar.visible:
+		failures.append("v1.27 sole-human favor prompt/hand wrong steal=%d viewer=%d public=%s banner=%s hand=%s stagebar=%s tablebar=%s stage=%s" % [_steal_pid, viewer_id, str(table_public), str(_give_banner.visible), str(_hand_box.visible), str(_stage_bar.visible), str(_table_bar.visible), engine.state.stage])
+	for wait127c in 30:
+		_process(1.0)
+	if engine.state.stage != EKGameState.STAGE_CHOOSE_CARD_TO_GIVE \
+			or engine.state.player_by_id(1).hand_size() != 2:
+		failures.append("v1.27 sole-human favor auto-gave")
+	selected_ids = [3711]
+	_on_play_button()
+	await get_tree().process_frame
+	if engine.state.player_by_id(0).hand_size() != 1 \
+			or engine.state.player_by_id(1).hand_size() != 1 \
+			or engine.acting_player_id() != 0:
+		failures.append("v1.27 sole-human chosen card not given")
+	# v1.27 edge: requester owed 2 turns keeps both after Favor.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+	], 12703, 400, "table", [0, 1])
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	engine.state.turns_remaining = 3 # owed_turns() == 2
+	engine.state.player_by_id(0).hand = [EKCard.new(3720, EKCard.FAVOR, 0)]
+	engine.state.player_by_id(1).hand = [EKCard.new(3721, EKCard.SKIP, 0)]
+	_enter_private_view(0)
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 3720})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	if viewer_id != 1 or not _give_banner.visible or _hand_box.visible:
+		failures.append("v1.27 owed-turn favor private view wrong")
+	apply_ui_action({"type": "give_card", "player_id": 1, "card_id": 3721})
+	await get_tree().process_frame
+	if engine.state.current_player_id() != 0 or engine.owed_turns() != 2 \
+			or engine.acting_player_id() != 0:
+		failures.append("v1.27 favor consumed requester owed turn")
 	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
@@ -8898,3 +9098,4 @@ func run_smoke() -> bool:
 	for f in failures:
 		print("UI SMOKE FAIL: ", f)
 	return false
+

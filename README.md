@@ -552,3 +552,33 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.26.apk` (30,596,636 bytes), sha256
   729b4acc5aa4ea9f038d894150c7dffdfad4f38543b009387f0de2babed6dfca.
   On-phone test pending Hosein's report.
+
+## v1.27 — Favor choice waits for the target + transfer animation
+- Hosein screenshot: Favor was automatic even for a human target —
+  a 5s timer bar on the public table, no prompt, random card on
+  expiry. Root cause: the v1.9 "steal" gate kept the target on the
+  table until they pressed their own «نه!» circle.
+- Fix: NO timer for Favor choice, ever. The game waits and goes
+  straight to the target player's private view; a prompt banner
+  («X از Y «لطف» خواست — شستت رو نگه دار و کارتی که می‌خوای بدی
+  رو انتخاب کن») shows even before the thumb is held, the hand
+  stays thumb-gated, and nothing moves until the target chooses.
+  Bot targets choose via AI. After the give, the requester's turn
+  continues (owed turns untouched). Steal stays random (no choice).
+- Transfer animation: a card changing hands (Favor give, cat-pair
+  steal) flies face-down across the public table from giver seat
+  to receiver seat with an «از X به Y» label; the table is held
+  during the flight, then the turn flows on. Card face never
+  leaks. (Also fixed the same latent 0x0-size bug in bot-draw.)
+- Edge tests in smoke: human target waits indefinitely (30s of
+  _process, no auto-give), bot target chooses, sole-human target
+  prompt+hand, requester owed-2 keeps both turns, transfer
+  recorded face-down for Favor and steal.
+- Tests: core 444, AI 881, table 60, UI smoke PASS. Screenshots
+  screenshots/v127/favor{,-tall}.png + transfer{,-tall}.png judged
+  (prompt banner clear of gauge; face-down card mid-flight on the
+  public table with who->who label; emoji tofu in Xvfb only).
+- Android v1.27 (code 28), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.27.apk` (30,600,732 bytes), sha256
+  f874f33b85b9d76fa6b64a452fc7589714ab083628ca988125f7945c06f365ef.
+  On-phone test pending Hosein's report.
