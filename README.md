@@ -582,3 +582,36 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.27.apk` (30,600,732 bytes), sha256
   f874f33b85b9d76fa6b64a452fc7589714ab083628ca988125f7945c06f365ef.
   On-phone test pending Hosein's report.
+
+## v1.29 — Phase 2A honest pile rendering
+- New reusable `scripts/ui/visual/pile_view.gd` (`EKPileView`)
+  renders both centre piles (game, table, seating) from real
+  state only: actual count, real top card / card back, and for
+  the discard at most four real previous cards settled within
+  ±5px / ±2.2° of the common centre. No dummy identities, no
+  scattered full-card underlays, no random placement.
+- Deck is squared: aligned bottom/right stock faces whose
+  height is linear in the real count (2 nearly flat, 15 clearly
+  thicker, 30 substantial, 45 max ~26px at reference size),
+  monotonic at every count. One contact shadow grows with
+  height; the top card itself is shadowless. Both piles share
+  one upright perspective (old +2°/-4°/-3° tilts removed) and
+  scale proportionally with pile size.
+- Removed fake depth from `card_view.gd`/`main.gd`:
+  `_pile_depth_for`, `_deck_underlays`, `_pile_underlays`,
+  `set_pile_depth`, `set_pile_underlays`, dummy ids and the
+  layered slab/underlay shadows. Gameplay, input ownership
+  (deck pull, discard drop), animations and original card art
+  unchanged; animation/input anchors now use the pile's top
+  face rect.
+- Tests: core 444, AI 881, table 60, UI smoke PASS, including
+  heights at 0/1/2/5/15/30/45, discard identity window,
+  draw/discard updates with no stale/duplicate cards, empty/
+  single/pair discard, duplicate guard, shadow proportionality
+  and responsive scaling. Screenshots screenshots/v129/
+  piles{45,30,15,5,2,1,0} + polish normal/tall 720x1600 +
+  seating/table judged (emoji tofu in Xvfb only).
+- Android v1.29 (code 30), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.29.apk` (30,621,385 bytes), sha256
+  b180c51acddef8997314b2fe0eb3bc720f633d9add8c5ab652451a0a7c3a37b9.
+  On-phone test pending Hosein's report.

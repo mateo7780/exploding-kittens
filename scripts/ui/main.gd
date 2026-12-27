@@ -404,6 +404,37 @@ func _take_screenshot(path: String) -> void:
 ## skip, cat pair, favor, nope, defuse, shuffle), then drive the real
 ## gesture functions so the picture shows the actual interaction state.
 func _setup_screenshot_state(state_name: String) -> void:
+	if state_name.begins_with("piles"):
+		# v1.29 Phase 2A count screenshots: piles45/30/15/5/2/1/0
+		# show the honest deck height at that exact count, with a
+		# fixed 8-card real discard beside it.
+		fast_mode = true
+		var want := int(state_name.trim_prefix("piles"))
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+			{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۳", "avatar": 2},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۴", "avatar": 3},
+		], 20261227, PENDING_WINDOW_MS, "table", [0, 1, 2, 3])
+		engine.state.play_order = [0, 1, 2, 3]
+		engine.state.current_pos = 0
+		var deck129: Array = []
+		for i in want:
+			deck129.append(EKCard.new(5000 + i, EKCard.SKIP, 0))
+		engine.state.draw_pile = deck129
+		var disc129: Array = []
+		var kinds129 := [EKCard.SKIP, EKCard.ATTACK, EKCard.SHUFFLE,
+			EKCard.FAVOR, EKCard.NOPE, EKCard.CAT_CARD, EKCard.SKIP,
+			EKCard.ATTACK]
+		for i in kinds129.size():
+			disc129.append(EKCard.new(5100 + i * 17,
+				String(kinds129[i]), i % 3))
+		engine.state.discard_pile = disc129
+		_enter_private_view(0)
+		_sig_piles = ""
+		_refresh()
+		await get_tree().create_timer(0.7).timeout
+		return
 	if state_name in ["polish", "polishtable"]:
 		# v1.28 graphics polish: full discard stack + thick deck.
 		fast_mode = true
@@ -1868,100 +1899,62 @@ var _seating_piles: Control
 var _table_piles: Control
 
 func _make_center_piles(pile_size: Vector2) -> Control:
+	# v1.29 Phase 2A: both centre piles are EKPileView — honest
+	# count-true height, squared deck, real discard previous
+	# cards, one shadow, same perspective on every screen
+	# (no per-screen pile rotation any more).
+	var probe := EKPileView.new(EKPileView.Kind.DECK, pile_size)
+	var fp := probe.footprint_size()
+	probe.free()
 	var root := Control.new()
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.custom_minimum_size = Vector2(pile_size.x * 2.0 + 26.0,
-		pile_size.y + 104.0)
+	root.custom_minimum_size = Vector2(fp.x * 2.0 + 18.0, fp.y + 48.0)
 	root.size = root.custom_minimum_size
 	root.set_meta("pile_size", pile_size)
-	var deck := EKCardView.new({}, true, pile_size)
+	var deck := EKPileView.new(EKPileView.Kind.DECK, pile_size)
 	deck.name = "deck"
-	deck.disabled = true
-	deck.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	deck.rotation_degrees = 2.0
-	deck.position = Vector2(0, 56)
-	deck.set_pile_depth(3) # v1.22 layered stack edges + shadow
+	deck.position = Vector2(0, 14)
 	root.add_child(deck)
-	var discard := EKCardView.new({}, false, pile_size)
+	var discard := EKPileView.new(EKPileView.Kind.DISCARD, pile_size)
 	discard.name = "discard"
-	discard.disabled = true
-	discard.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	discard.set_pile_depth(3)
-	discard.rotation_degrees = -3.0
-	discard.position = Vector2(pile_size.x + 26.0, 56)
-	discard.modulate = Color(1, 1, 1, 0.9)
+	discard.position = Vector2(fp.x + 18.0, 14)
 	root.add_child(discard)
 	# v1.20 unified gauge+dynamite above the gap, clear of both
 	# cards; dotted line (no arrowhead) down to the draw deck.
 	var gauge := EKKittenGauge.new(Vector2(168, 202))
 	gauge.name = "gauge"
-	gauge.position = Vector2(pile_size.x - 71.0, -150)
-	gauge.connector_to = Vector2(pile_size.x * 0.5 - gauge.position.x, 56.0 - gauge.position.y)
+	gauge.position = Vector2(fp.x + 9.0 - 84.0, -150)
+	gauge.connector_to = Vector2(fp.x * 0.5 - gauge.position.x,
+		40.0 - gauge.position.y)
 	gauge.z_index = 5
 	root.add_child(gauge)
 	var deck_cap := _label("", 18, true)
 	deck_cap.name = "deck_cap"
-	deck_cap.position = Vector2(0, pile_size.y + 58.0)
-	deck_cap.size = Vector2(pile_size.x, 26)
+	deck_cap.position = Vector2(0, fp.y + 18.0)
+	deck_cap.size = Vector2(fp.x, 26)
 	deck_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(deck_cap)
 	var disc_cap := _label("", 18, true)
 	disc_cap.name = "disc_cap"
-	disc_cap.position = Vector2(pile_size.x + 26.0, pile_size.y + 58.0)
-	disc_cap.size = Vector2(pile_size.x, 26)
+	disc_cap.position = Vector2(fp.x + 18.0, fp.y + 18.0)
+	disc_cap.size = Vector2(fp.x, 26)
 	disc_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(disc_cap)
 	_refresh_center_piles(root)
 	return root
 
 
-## v1.28 hyper-real pile underlays: deterministic offset/rotation
-## per card id, so a discarded card lands slightly askew like a
-## real card tossed on the pile and stays put. `cards` are the
-## pile's previous cards (dicts), oldest first; face_down piles
-## (draw deck) pass dummy dicts with ids.
-func _pile_underlays(cards: Array, face_down: bool) -> Array:
-	var out: Array = []
-	var n := cards.size()
-	for i in n:
-		var card: Dictionary = cards[i]
-		var cid := int(card.get("id", i * 37 + 11))
-		var h1 := fmod(sin(float(cid) * 12.9898) * 43758.5453, 1.0)
-		var h2 := fmod(sin(float(cid) * 78.233) * 12543.123, 1.0)
-		var h3 := fmod(sin(float(cid) * 39.425) * 9876.543, 1.0)
-		if h1 < 0.0: h1 += 1.0
-		if h2 < 0.0: h2 += 1.0
-		if h3 < 0.0: h3 += 1.0
-		# Deeper cards peek less; the newest underlay peeks most.
-		var spread := 0.45 + 0.55 * float(i + 1) / float(maxi(1, n))
-		out.append({
-			"card": card, "face_down": face_down,
-			"offset": Vector2((h1 - 0.5) * 52.0 * spread,
-				(h2 - 0.40) * 36.0 * spread),
-			"rot": (h3 - 0.5) * 17.0 * spread,
-			"shade": 0.78 + 0.20 * float(i + 1) / float(maxi(1, n)),
-		})
-	return out
+## v1.29 Phase 2A: the discard's previous cards are the REAL
+## cards below the top (oldest first, at most four), taken
+## straight from the pile. The deck needs no identities at all:
+## EKPileView renders its squared stock from the count alone.
+func _discard_previous_dicts(discard: Array) -> Array:
+	var prev: Array = []
+	var from := maxi(0, discard.size() - 1 - EKPileView.MAX_PREVIOUS)
+	for i in range(from, discard.size() - 1):
+		prev.append(discard[i])
+	return prev
 
-
-func _deck_underlays(deck_n: int) -> Array:
-	var dummies: Array = []
-	var layers := clampi(deck_n - 1, 0, 6)
-	for i in layers:
-		dummies.append({"id": 9000 + i * 131})
-	return _pile_underlays(dummies, true)
-
-
-func _pile_depth_for(n: int) -> int:
-	if n <= 0:
-		return 0
-	if n < 3:
-		return 2
-	if n < 7:
-		return 4
-	if n < 14:
-		return 6
-	return 8
 
 func _refresh_center_piles(root: Control) -> void:
 	if root == null or not is_instance_valid(root):
@@ -1982,24 +1975,19 @@ func _refresh_center_piles(root: Control) -> void:
 		var n := maxi(2, configs.size())
 		deck_n = 45 - 8 * n + (n - 1) + mini(6 - n, 2)
 		pct = int(round(100.0 * float(n - 1) / float(maxi(1, deck_n))))
-	var deck := root.get_node_or_null("deck") as EKCardView
+	var deck := root.get_node_or_null("deck") as EKPileView
 	if deck != null:
-		# Stack depth + face-down underlays follow the real pile.
-		deck.set_pile_depth(_pile_depth_for(deck_n))
-		deck.set_pile_underlays(_deck_underlays(deck_n))
-	var discard := root.get_node_or_null("discard") as EKCardView
+		deck.set_pile(deck_n)
+	var discard := root.get_node_or_null("discard") as EKPileView
 	if discard != null:
-		discard.set_card(top, false)
-		discard.modulate = Color.WHITE
-		discard.set_pile_depth(_pile_depth_for(disc_n))
 		var prev: Array = []
 		if engine != null and disc_n > 1:
-			var from := maxi(0, disc_n - 7)
+			var from := maxi(0, disc_n - 1 - EKPileView.MAX_PREVIOUS)
 			for i in range(from, disc_n - 1):
 				var pc = engine.state.discard_pile[i]
 				prev.append({"id": pc.id, "name": pc.card_name,
 					"variant": pc.variant})
-		discard.set_pile_underlays(_pile_underlays(prev, false))
+		discard.set_pile(disc_n, top, prev)
 	var gauge := root.get_node_or_null("gauge") as EKKittenGauge
 	if gauge != null:
 		gauge.set_percent(pct, "٪" + fa_num(pct))
@@ -2103,8 +2091,8 @@ func _rebuild_seating() -> void:
 	# while seating (the screen used to be an empty void).
 	_seating_piles = _make_center_piles(SEATING_PILE_SIZE)
 	_seating_piles.set_anchors_preset(Control.PRESET_CENTER)
-	_seating_piles.offset_left = -175
-	_seating_piles.offset_right = 175
+	_seating_piles.offset_left = -188
+	_seating_piles.offset_right = 188
 	_seating_piles.offset_top = -158
 	_seating_piles.offset_bottom = 173
 	_seating_panel.add_child(_seating_piles)
@@ -4210,26 +4198,17 @@ func _refresh_status(view: Dictionary) -> void:
 				_status_label.text = "🤖 %s فکر می‌کند…%s" % [player_label(acting), owed]
 
 
-func _pile_column(title: String, card_view: EKCardView,
-		caption: String) -> VBoxContainer:
-	var col := VBoxContainer.new()
-	col.add_theme_constant_override("separation", 4)
-	card_view.disabled = true
-	card_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_child(card_view)
-	col.add_child(_label(caption, 19, true))
-	col.set_meta("title", title)
-	return col
-
-
 func _refresh_piles(view: Dictionary) -> void:
 	var discard: Array = view["discard_pile"]
 	var top_id := -1
 	if not discard.is_empty():
 		top_id = int(discard[discard.size() - 1]["id"])
 	var chance := _kitten_chance()
-	var sig := "%d|%d|%d|%d|%d|%d" % [int(view["draw_pile_size"]),
-		discard.size(), top_id, int(view["turn_number"]),
+	var prev_sig := ""
+	for pc in _discard_previous_dicts(discard):
+		prev_sig += "%d," % int(pc["id"])
+	var sig := "%d|%d|%d|%s|%d|%d|%d" % [int(view["draw_pile_size"]),
+		discard.size(), top_id, prev_sig, int(view["turn_number"]),
 		engine.owed_turns(), int(chance["kittens"])]
 	if sig == _sig_piles and not _pile_widgets.is_empty():
 		return
@@ -4242,23 +4221,23 @@ func _refresh_piles(view: Dictionary) -> void:
 		# discard keeps both cards level. Both piles are CARD_SIZE,
 		# the same as a fan card.
 		_clear_box(_piles_row)
-		var discard_view := EKCardView.new({}, true, PILE_SIZE)
-		discard_view.rotation_degrees = -4.0
-		discard_view.set_pile_depth(3) # v1.22 stack depth
+		# v1.29 Phase 2A: honest EKPileView piles, upright and in
+		# one shared perspective (old +2/-4deg tilts removed).
+		var discard_view := EKPileView.new(
+			EKPileView.Kind.DISCARD, PILE_SIZE)
 		var discard_col := VBoxContainer.new()
 		discard_col.add_theme_constant_override("separation", 4)
 		var info_label := _label("", 21, true)
 		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 84) # v1.22 room for larger piles/fan
 		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		discard_col.add_child(info_label)
-		discard_view.disabled = true
 		discard_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		discard_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		discard_col.add_child(discard_view)
 		var discard_caption := _label("", 19, true)
 		discard_col.add_child(discard_caption)
 		_piles_row.add_child(discard_col)
-		var draw_view := EKCardView.new({}, true, PILE_SIZE)
+		var draw_view := EKPileView.new(EKPileView.Kind.DECK, PILE_SIZE)
 		var draw_col := VBoxContainer.new()
 		draw_col.add_theme_constant_override("separation", 4)
 		# v1.15: slim ring gauge floating in the gap above the
@@ -4277,12 +4256,10 @@ func _refresh_piles(view: Dictionary) -> void:
 		gauge.z_index = 5
 		gauge_holder.add_child(gauge)
 		draw_col.add_child(gauge_holder)
-		# v1.4: the deck itself is the draw control (pull toward hand).
-		draw_view.disabled = false
+		# v1.4: the deck itself is the draw control (pull toward
+		# hand); input ownership stays in main.gd _input/_deck_*.
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
 		draw_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		draw_view.rotation_degrees = 2.0 # v1.7 natural pile tilt
-		draw_view.set_pile_depth(3) # v1.22 stack depth
 		draw_col.add_child(draw_view)
 		var draw_caption := _label("", 19, true)
 		draw_col.add_child(draw_caption)
@@ -4302,25 +4279,15 @@ func _refresh_piles(view: Dictionary) -> void:
 	if texts.get("draw") != draw_caption:
 		texts["draw"] = draw_caption
 		(_pile_widgets["draw_caption"] as Label).text = draw_caption
-	var deck_n122 := int(view["draw_pile_size"])
-	var draw_view128 := _pile_widgets["draw_view"] as EKCardView
-	draw_view128.set_pile_depth(_pile_depth_for(deck_n122))
-	draw_view128.set_pile_underlays(_deck_underlays(deck_n122))
-	var discard_view: EKCardView = _pile_widgets["discard_view"]
+	var deck_n129 := int(view["draw_pile_size"])
+	(_pile_widgets["draw_view"] as EKPileView).set_pile(deck_n129)
+	var discard_view: EKPileView = _pile_widgets["discard_view"]
 	if discard.is_empty():
-		discard_view.set_card({}, false)
-		discard_view.modulate = Color(0.35, 0.35, 0.4, 0.6)
-		discard_view.set_pile_depth(0) # empty slot stays flat
-		discard_view.set_pile_underlays([])
+		discard_view.set_pile(0) # flat empty slot, no height
 	else:
-		discard_view.set_card(discard[discard.size() - 1], false)
-		discard_view.modulate = Color.WHITE
-		discard_view.set_pile_depth(_pile_depth_for(discard.size()))
-		var prev128: Array = []
-		var from128 := maxi(0, discard.size() - 7)
-		for i in range(from128, discard.size() - 1):
-			prev128.append(discard[i])
-		discard_view.set_pile_underlays(_pile_underlays(prev128, false))
+		discard_view.set_pile(discard.size(),
+			discard[discard.size() - 1],
+			_discard_previous_dicts(discard))
 	var discard_caption := "دورریز" if discard.is_empty() \
 		else "دورریز · %s" % fa_num(discard.size())
 	if texts.get("discard") != discard_caption:
@@ -6032,7 +5999,7 @@ func _discard_global_rect() -> Rect2:
 	if _pile_widgets.has("discard_view"):
 		var dv = _pile_widgets["discard_view"]
 		if dv != null and is_instance_valid(dv):
-			return (dv as Control).get_global_rect()
+			return (dv as EKPileView).top_global_rect()
 	var vp := get_viewport_rect().size
 	return Rect2(Vector2(vp.x * 0.5 + 12, vp.y * 0.30), PILE_SIZE)
 
@@ -6061,7 +6028,7 @@ func _update_play_zone() -> void:
 					_drag.get("last", Vector2.ZERO)):
 				(dv as Control).modulate = Color(1.35, 1.35, 0.9)
 			elif engine != null and engine.state.discard_pile.is_empty():
-				(dv as Control).modulate = Color(0.35, 0.35, 0.4, 0.6)
+				(dv as Control).modulate = Color.WHITE # empty slot style is in EKPileView
 			else:
 				(dv as Control).modulate = Color.WHITE
 	if not show:
@@ -6089,7 +6056,7 @@ func _deck_global_rect() -> Rect2:
 	if _pile_widgets.has("draw_view"):
 		var dv = _pile_widgets["draw_view"]
 		if dv != null and is_instance_valid(dv):
-			return (dv as Control).get_global_rect()
+			return (dv as EKPileView).top_global_rect()
 	var vp := get_viewport_rect().size
 	return Rect2(Vector2(vp.x * 0.5 - PILE_SIZE.x - 12, vp.y * 0.30), PILE_SIZE)
 
@@ -7517,12 +7484,11 @@ func run_smoke() -> bool:
 	if absf(pair_c - vp_c) > 8.0:
 		failures.append("v1.11 piles not centred: pair %f vs vp %f"
 			% [pair_c, vp_c])
-	if (_pile_widgets["draw_view"] as Control).size != PILE_SIZE \
-			or (_pile_widgets["discard_view"] as Control).size \
-			!= PILE_SIZE:
-		failures.append("v1.22 pile size != PILE_SIZE: %s %s"
-			% [(_pile_widgets["draw_view"] as Control).size,
-			(_pile_widgets["discard_view"] as Control).size])
+	# v1.29: widget footprint reserves stack-rise room; the TOP
+	# FACE is exactly PILE_SIZE for both piles.
+	if deck_r.size != PILE_SIZE or disc_r.size != PILE_SIZE:
+		failures.append("v1.29 pile top size != PILE_SIZE: %s %s"
+			% [deck_r.size, disc_r.size])
 	if _fan_card_size() != CARD_SIZE or CARD_SIZE.x <= 196.0 \
 			or PILE_SIZE.x <= 196.0:
 		failures.append("v1.22 fan/pile not enlarged: fan %s pile %s"
@@ -7535,8 +7501,14 @@ func run_smoke() -> bool:
 			or gauge_r.get_center().x > disc_r.get_center().x:
 		failures.append("v1.15 ring gauge not in pile gap: %s vs %s"
 			% [gauge_r, deck_r])
-	if absf(deck_r.get_center().y - disc_r.get_center().y) > 6.0:
-		failures.append("v1.11 piles not level")
+	# v1.29: bases level; top faces differ by exactly the honest
+	# height difference (taller pile's top sits higher).
+	var deck_pv := _pile_widgets["draw_view"] as EKPileView
+	var disc_pv := _pile_widgets["discard_view"] as EKPileView
+	if absf(deck_pv.global_position.y - disc_pv.global_position.y) > 6.0 \
+			or absf((disc_r.position.y - deck_r.position.y)
+			- (deck_pv.height_px() - disc_pv.height_px())) > 6.0:
+		failures.append("v1.29 pile bases not level / height offset wrong")
 	# v1.20: no turn arrow in game view (halo marks current).
 	_update_game_arrow()
 	if _game_arrow.visible:
@@ -7784,7 +7756,13 @@ func run_smoke() -> bool:
 	if int(_last_draw_anim.get("card_id", -1)) != 1501:
 		failures.append("v1.13 draw insert card wrong")
 	var to113: Vector2 = _last_draw_anim.get("to", Vector2.INF)
-	if not _hand_box.get_global_rect().grow(40.0).has_point(to113):
+	# Fan slot may sit above the hand box (card taller than box);
+	# it must still land in the fan band, horizontally inside.
+	var hand_r113 := _hand_box.get_global_rect()
+	if to113.x < hand_r113.position.x - 40.0 \
+			or to113.x > hand_r113.end.x \
+			or to113.y < hand_r113.position.y - 80.0 \
+			or to113.y > hand_r113.end.y:
 		failures.append("v1.13 insert does not end in fan slot: %s hand %s vp %s" % [to113, _hand_box.get_global_rect(), get_viewport_rect().size])
 	await get_tree().create_timer(0.3).timeout
 	if engine.state.player_by_id(0).hand_size() != hand_before113 + 1:
@@ -8341,19 +8319,25 @@ func run_smoke() -> bool:
 	if PILE_SIZE.x <= 196.0 or TABLE_PILE_SIZE.x <= 138.0 \
 			or SEATING_PILE_SIZE.x <= 150.0:
 		failures.append("v1.22 centre piles not enlarged")
-	if (_pile_widgets["draw_view"] as EKCardView).depth_layers < 3 \
-			or (_pile_widgets["discard_view"] as EKCardView) \
-				.depth_layers < 2:
-		failures.append("v1.22 pile stack depth missing: draw %d disc %d"
-			% [(_pile_widgets["draw_view"] as EKCardView).depth_layers,
-			(_pile_widgets["discard_view"] as EKCardView).depth_layers])
+	var draw122 := _pile_widgets["draw_view"] as EKPileView
+	var disc122 := _pile_widgets["discard_view"] as EKPileView
+	if draw122 == null or disc122 == null \
+			or draw122.pile_count != engine.state.draw_pile.size() \
+			or disc122.pile_count != 4 or disc122.top_card_id() != 1734 \
+			or disc122.previous_ids() != [1731, 1732, 1733] \
+			or draw122.height_px() <= disc122.height_px():
+		failures.append("v1.29 pile view state wrong draw=%s disc=%s"
+			% [str(draw122.pile_count) if draw122 else "null",
+			str(disc122.pile_count) if disc122 else "null"])
 	_return_to_table()
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var table_deck122 := _table_piles.get_node_or_null("deck") as EKCardView
-	if table_deck122 == null or table_deck122.size != TABLE_PILE_SIZE \
-			or table_deck122.depth_layers < 3:
-		failures.append("v1.22 table centre pile size/depth wrong")
+	var table_deck122 := _table_piles.get_node_or_null("deck") as EKPileView
+	if table_deck122 == null \
+			or table_deck122.pile_count != engine.state.draw_pile.size() \
+			or table_deck122.rotation_degrees != 0.0 \
+			or table_deck122.height_px() <= 0.0:
+		failures.append("v1.29 table centre pile wrong")
 	# Gauge depth layers present, heat behaviour unchanged.
 	gauge_probe = EKKittenGauge.new(Vector2(176, 214))
 	add_child(gauge_probe)
@@ -9240,13 +9224,14 @@ func run_smoke() -> bool:
 	if engine.state.current_player_id() != 0 or engine.owed_turns() != 2 \
 			or engine.acting_player_id() != 0:
 		failures.append("v1.27 favor consumed requester owed turn")
-	# v1.28 graphics polish edge checks: hyper-real discard stack
-	# (previous cards as rotated underlays), deck thickness,
-	# brass nameplates, physical buttons. No gameplay change.
+	# v1.29 Phase 2A honest piles: count-true monotonic height,
+	# squared deck (no dummy identities), discard = top + at most
+	# four REAL previous cards, compact settle, one shadow that
+	# grows with height, no stale/duplicate cards on updates.
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "الف"},
 		{"kind": "ai", "difficulty": "medium", "name": "ربات"},
-	], 12801, 400, "table", [0, 1])
+	], 12901, 400, "table", [0, 1])
 	engine.state.play_order = [0, 1]
 	engine.state.current_pos = 0
 	_enter_private_view(0)
@@ -9258,32 +9243,100 @@ func run_smoke() -> bool:
 		EKCard.new(3809, EKCard.SHUFFLE, 1), EKCard.new(3810, EKCard.SKIP, 2)]
 	_sig_piles = ""
 	_refresh()
-	var disc128 := _pile_widgets.get("discard_view") as EKCardView
-	var deck128 := _pile_widgets.get("draw_view") as EKCardView
-	if disc128 == null or disc128.pile_underlays.size() != 6 \
-			or disc128.depth_layers < 6:
-		failures.append("v1.28 discard underlays/depth wrong n=%s depth=%s" % [
-			str(disc128.pile_underlays.size()) if disc128 else "null",
-			str(disc128.depth_layers) if disc128 else "null"])
+	var disc129 := _pile_widgets.get("discard_view") as EKPileView
+	var deck129 := _pile_widgets.get("draw_view") as EKPileView
+	if disc129 == null or deck129 == null:
+		failures.append("v1.29 pile views missing")
 	else:
-		var ids128: Array = []
-		for u128 in disc128.pile_underlays:
-			ids128.append(int((u128["card"] as Dictionary)["id"]))
-			if absf(float(u128["rot"])) > 9.0 \
-					or absf((u128["offset"] as Vector2).x) > 27.0:
-				failures.append("v1.28 underlay offset/rot too wild")
+		if disc129.pile_count != 10 or disc129.top_card_id() != 3810 \
+				or disc129.previous_ids() != [3806, 3807, 3808, 3809]:
+			failures.append("v1.29 discard identity wrong count=%d top=%d prev=%s"
+				% [disc129.pile_count, disc129.top_card_id(),
+				str(disc129.previous_ids())])
+		for cid129 in disc129.previous_ids():
+			var st129 := disc129.settle_for(int(cid129))
+			if absf(float(st129["rot"])) > 2.3 \
+					or absf((st129["offset"] as Vector2).x) > 5.1 \
+					or absf((st129["offset"] as Vector2).y) > 4.1:
+				failures.append("v1.29 discard settle too wild")
 				break
-		if ids128 != [3804, 3805, 3806, 3807, 3808, 3809]:
-			failures.append("v1.28 discard underlay ids wrong: %s" % str(ids128))
-	if deck128 == null or deck128.pile_underlays.size() < 3 \
-			or deck128.depth_layers < 4:
-		failures.append("v1.28 deck thickness wrong")
-	# Empty discard stays flat with no underlays.
-	engine.state.discard_pile = []
-	_sig_piles = ""
-	_refresh()
-	if disc128.pile_underlays.size() != 0 or disc128.depth_layers != 0:
-		failures.append("v1.28 empty discard not flat")
+		if deck129.pile_count != engine.state.draw_pile.size() \
+				or not deck129.previous_ids().is_empty() \
+				or deck129.rotation_degrees != 0.0 \
+				or disc129.rotation_degrees != 0.0:
+			failures.append("v1.29 deck identity/rotation wrong")
+		# Height honesty at the spec counts (214px reference).
+		var h129 := {}
+		for n129 in [0, 1, 2, 5, 15, 30, 45]:
+			h129[n129] = EKPileView.height_for_count(n129, 214.0)
+		if h129[0] != 0.0 or h129[1] != 0.0 or h129[2] > 1.5 \
+				or not (h129[2] < h129[5] and h129[5] < h129[15] \
+				and h129[15] < h129[30] and h129[30] < h129[45]) \
+				or h129[15] < 6.0 or h129[30] < 14.0 or h129[45] > 26.5:
+			failures.append("v1.29 height curve dishonest %s" % str(h129))
+		# Responsive: smaller pile, proportionally smaller height.
+		if EKPileView.height_for_count(30, 150.0) \
+				>= EKPileView.height_for_count(30, 214.0):
+			failures.append("v1.29 height not responsive")
+		# Draw update: one card leaves, height drops, no stale top.
+		var before129 := deck129.pile_count
+		var h_before129 := deck129.height_px()
+		engine.state.draw_pile.pop_front()
+		_sig_piles = ""
+		_refresh()
+		if deck129.pile_count != before129 - 1 \
+				or deck129.height_px() >= h_before129:
+			failures.append("v1.29 draw update stale")
+		# Discard update: new top, previous window slides, no dup.
+		engine.state.discard_pile.append(
+			EKCard.new(3811, EKCard.NOPE, 1))
+		_sig_piles = ""
+		_refresh()
+		if disc129.top_card_id() != 3811 \
+				or disc129.previous_ids() != [3807, 3808, 3809, 3810]:
+			failures.append("v1.29 discard update stale prev=%s"
+				% str(disc129.previous_ids()))
+		# Empty / single / pair discard states stay honest.
+		engine.state.discard_pile = []
+		_sig_piles = ""
+		_refresh()
+		if disc129.pile_count != 0 or disc129.height_px() != 0.0 \
+				or not disc129.previous_ids().is_empty() \
+				or disc129.top_card_id() != -1:
+			failures.append("v1.29 empty discard not flat")
+		engine.state.discard_pile = [EKCard.new(3820, EKCard.SKIP, 0)]
+		_sig_piles = ""
+		_refresh()
+		if disc129.pile_count != 1 or disc129.height_px() != 0.0 \
+				or not disc129.previous_ids().is_empty():
+			failures.append("v1.29 single discard wrong")
+		engine.state.discard_pile.append(
+			EKCard.new(3821, EKCard.ATTACK, 0))
+		_sig_piles = ""
+		_refresh()
+		if disc129.previous_ids() != [3820] \
+				or disc129.height_px() > 1.5:
+			failures.append("v1.29 pair discard wrong")
+		# Duplicate/top-in-previous guard on the component itself.
+		var probe129 := EKPileView.new(EKPileView.Kind.DISCARD, PILE_SIZE)
+		probe129.set_pile(45, {"id": 99, "name": "skip", "variant": 0}, [
+			{"id": 99, "name": "skip", "variant": 0},
+			{"id": 98, "name": "attack", "variant": 0},
+			{"id": 98, "name": "attack", "variant": 0},
+			{"id": 97, "name": "nope", "variant": 0},
+			{"id": 96, "name": "favor", "variant": 0},
+			{"id": 95, "name": "shuffle", "variant": 0},
+			{"id": 94, "name": "skip", "variant": 1}])
+		if probe129.previous_ids() != [97, 96, 95, 94] \
+				or probe129.height_px() < 24.0:
+			failures.append("v1.29 duplicate guard wrong prev=%s"
+				% str(probe129.previous_ids()))
+		var shadow_lo129 := probe129.shadow_grow_px()
+		probe129.set_pile(2)
+		if probe129.shadow_grow_px() >= shadow_lo129 \
+				or probe129.pile_count != 2:
+			failures.append("v1.29 shadow not proportional")
+		probe129.free()
 	# Table view: nameplate + physical Nope button present.
 	table_public = true
 	_table_panel.visible = true
