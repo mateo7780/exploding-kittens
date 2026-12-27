@@ -182,14 +182,14 @@ func view_for(viewer_id: int) -> Dictionary:
 		"owed_turns": maxi(1, turns_remaining - 1),
 		"stage": stage,
 		"stage_player_id": stage_player_id,
-		"pending": pending.duplicate(),
+		"pending": pending.duplicate(true),
 		"players": player_views,
 		"draw_pile_size": draw_pile.size(),
 		"discard_pile": discard_cards,
 		"dead_players": dead_players.duplicate(),
 	}
 	if stage == STAGE_VIEWING_FUTURE and stage_player_id == viewer_id:
-		view["future_cards"] = stage_data.get("cards", []).duplicate()
+		view["future_cards"] = stage_data.get("cards", []).duplicate(true)
 	return view
 
 

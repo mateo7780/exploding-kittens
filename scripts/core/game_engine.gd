@@ -34,7 +34,6 @@ func setup(player_count: int, seed_value: int = 0, names: Array = [],
 		config: Dictionary = {}) -> Dictionary:
 	if player_count < 2 or player_count > 5:
 		return {"ok": false, "error": "player_count_out_of_range"}
-	state = EKGameState.new()
 	var seat_order: Array = config.get("seat_order", [])
 	if not seat_order.is_empty():
 		var seen := {}
@@ -44,6 +43,7 @@ func setup(player_count: int, seed_value: int = 0, names: Array = [],
 			seen[int(pid)] = true
 		if seen.size() != player_count:
 			return {"ok": false, "error": "invalid_seat_order"}
+	state = EKGameState.new()
 	state.config = {
 		"pending_window_ms": int(config.get("pending_window_ms", DEFAULT_PENDING_WINDOW_MS)),
 		"auto_resolve_pending": bool(config.get("auto_resolve_pending", false)),
@@ -113,14 +113,20 @@ func setup(player_count: int, seed_value: int = 0, names: Array = [],
 # ------------------------------------------------------------------- queries
 
 func legal_moves(player_id: int) -> Array:
+	if state == null:
+		return []
 	return EKRulesValidator.legal_moves(state, player_id, now_ms)
 
 
 func view_for(player_id: int) -> Dictionary:
+	if state == null:
+		return {}
 	return state.view_for(player_id)
 
 
 func owed_turns() -> int:
+	if state == null:
+		return 0
 	return EKTurnManager.owed_turns(state)
 
 
@@ -135,7 +141,7 @@ func pending_expired() -> bool:
 ## Who must act next: stage player, else current player; -1 when the pending
 ## window is open (anyone may Nope / caller resolves) or game over.
 func acting_player_id() -> int:
-	if state.phase != EKGameState.PHASE_PLAY or pending_open():
+	if state == null or state.phase != EKGameState.PHASE_PLAY or pending_open():
 		return -1
 	if state.stage != EKGameState.STAGE_NONE:
 		return state.stage_player_id
@@ -162,9 +168,22 @@ func tick_to(p_now_ms: int) -> Dictionary:
 	return advance_time(p_now_ms - now_ms)
 
 
+## v1.25: guarantee at least min_remaining_ms of reaction time.
+## Used when a Nope claim expires without a Nope: the window
+## resumes for everyone else instead of force-resolving.
+func extend_pending_window(min_remaining_ms: int) -> void:
+	if not pending_open():
+		return
+	var floor_ms := now_ms + maxi(0, min_remaining_ms)
+	if int(state.pending.get("expires_at_ms", 0)) < floor_ms:
+		state.pending["expires_at_ms"] = floor_ms
+
+
 # ------------------------------------------------------------------- actions
 
 func apply_action(action: Dictionary) -> Dictionary:
+	if state == null:
+		return {"ok": false, "error": "not_setup", "events": []}
 	var verdict := EKRulesValidator.validate_action(state, action, now_ms)
 	if not verdict["ok"]:
 		return {"ok": false, "error": verdict["error"], "events": []}
@@ -248,6 +267,8 @@ func resolve_pending_now() -> Dictionary:
 
 ## Test/debug helper: mint a card with a fresh unique id.
 func make_card(card_name: String, variant: int = 0) -> EKCard:
+	if state == null:
+		return EKCard.new(0, card_name, variant)
 	var c := EKCard.new(state.next_card_id, card_name, variant)
 	state.next_card_id += 1
 	return c

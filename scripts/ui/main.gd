@@ -203,6 +203,7 @@ const NOPE_CLAIM_SEC := 4.0
 const STEAL_GIVE_SEC := 5.0
 var _claim_pid := -1 # player who pressed their circle (claim timer)
 var _claim_time_left := 0.0
+var _claim_used := {} # pending signature -> {pid:true}; one claim each
 var _steal_pid := -1 # Favor victim on the 5s give timer
 var _steal_time_left := 0.0
 var _steal_opened := false # victim pressed own circle: private hand
@@ -217,6 +218,14 @@ var _last_turn_banner_pid := -1
 
 var _generation := 0 # invalidates stale AI coroutines on restart/menu
 var _ai_busy := false
+var _ai_deadline_msec := 0 # v1.25 watchdog: lost AI coroutine recovery
+var _suspense_deadline_msec := 0
+var _draw_reveal_deadline_msec := 0
+var _watchdog_accum := 0.0
+var _watchdog_recoveries := 0 # smoke: stale gates cleared
+var _pending_ms_accum := 0.0
+var _watchdog_table_since := 0
+var _defuse_deadline_msec := 0
 var _ai_token_gen := -1
 var _nope_handled_signature := ""
 var _cover_mode := "" # "" | "pass" | "privacy"
@@ -422,6 +431,66 @@ func _setup_screenshot_state(state_name: String) -> void:
 			cv.rotation_degrees = float(_fan_targets[cid]["rot"])
 	var hand_global := _hand_box.get_global_rect()
 	match state_name:
+		"botturn", "botdrew":
+			# v1.25 Hosein stall screenshots, frozen for visual check.
+			fast_mode = false
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "بازیکن ۱", "avatar": 0},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۳", "avatar": 2},
+			], 20261227, PENDING_WINDOW_MS, "table", [0, 1, 2])
+			engine.state.play_order = [0, 1, 2]
+			if state_name == "botturn":
+				engine.state.current_pos = 1
+				engine.state.turns_remaining = 3
+				var hh: Array = []
+				for i in 9:
+					hh.append(EKCard.new(3600 + i, EKCard.SKIP, 0))
+				engine.state.player_by_id(0).hand = hh
+				engine.state.player_by_id(1).hand = [EKCard.new(3610, EKCard.NOPE, 0)]
+				engine.state.player_by_id(2).hand = []
+				engine.state.player_by_id(2).is_alive = false
+				engine.state.dead_players = [2]
+				var dd: Array = []
+				for i in 40:
+					dd.append(EKCard.new(3700 + i, EKCard.SKIP, 0))
+				dd.append(EKCard.new(3740, EKCard.ATTACK, 0))
+				engine.state.discard_pile = dd
+				_ai_busy = true
+				_ai_deadline_msec = Time.get_ticks_msec() + 60000
+			else:
+				engine.state.current_pos = 2
+				engine.state.turns_remaining = 1
+				engine.state.player_by_id(0).hand = []
+				engine.state.player_by_id(0).is_alive = false
+				engine.state.dead_players = [0]
+				var h2: Array = []
+				for i in 10:
+					h2.append(EKCard.new(3800 + i, EKCard.SKIP, 0))
+				engine.state.player_by_id(1).hand = h2
+				engine.state.player_by_id(2).hand = [
+					EKCard.new(3820, EKCard.EXPLODING_KITTEN, 0),
+					EKCard.new(3821, EKCard.DEFUSE, 0),
+					EKCard.new(3822, EKCard.NOPE, 0),
+					EKCard.new(3823, EKCard.CAT_CARD, 1)]
+				var dd2: Array = []
+				for i in 36:
+					dd2.append(EKCard.new(3900 + i, EKCard.SKIP, 0))
+				dd2.append(EKCard.new(3936, EKCard.SHUFFLE, 0))
+				engine.state.discard_pile = dd2
+				engine.state.stage = EKGameState.STAGE_DEFUSE
+				engine.state.stage_player_id = 2
+				engine.state.stage_data = {"has_defuse": true}
+				_defuse_phase = "bot"
+				_defuse_player = 2
+				_defuse_deadline_msec = Time.get_ticks_msec() + 60000
+			engine.state.draw_pile = [EKCard.new(3999, EKCard.EXPLODING_KITTEN, 0)]
+			table_public = true
+			viewer_id = -1
+			_game_panel.visible = false
+			_table_panel.visible = true
+			_rebuild_table()
+			_refresh()
 		"browse":
 			var p := _card_strip_global(903)
 			_fan_press(p, _card_in_hand(903))
@@ -904,12 +973,14 @@ func _open_settings() -> void:
 		_settings_overlay.visible = false
 		if engine != null:
 			_return_to_table() # edit mode holds the table stage
-			_rebuild_table())
+			_rebuild_table()
+			_drive())
 	_settings_box.add_child(layout_btn)
 	var close := _big_button("✅ بستن", C_TEAL)
 	close.pressed.connect(func() -> void:
 		_settings_overlay.visible = false
-		_click())
+		_click()
+		_drive())
 	_settings_box.add_child(close)
 	_settings_overlay.visible = true
 
@@ -1101,7 +1172,8 @@ func _build_ui() -> void:
 	_explosion_overlay.visible = false
 	_game_arrow.visible = false
 	for o in [_cover_overlay, _nope_overlay, _target_overlay, _future_overlay,
-			_defuse_overlay, _result_overlay, _settings_overlay]:
+			_defuse_overlay, _result_overlay, _settings_overlay,
+			_avatar_picker_overlay, _kitten_overlay, _explosion_overlay]:
 		o.visible = false
 	_fx = EKFXLayer.new()
 	_fx.name = "fx_layer"
@@ -1508,6 +1580,7 @@ func _pick_avatar(idx: int, avatar: int, close_picker := true) -> void:
 			_slot_avatars[idx], EKTableLayout.color_for(idx), false)
 	if close_picker and _avatar_picker_overlay != null:
 		_avatar_picker_overlay.visible = false
+		_drive()
 
 
 func _open_avatar_picker(idx: int) -> void:
@@ -1540,7 +1613,8 @@ func _open_avatar_picker(idx: int) -> void:
 		_avatar_picker_box.add_child(row)
 	var cancel := _big_button("بستن", C_SURFACE_2)
 	cancel.pressed.connect(func() -> void:
-		_avatar_picker_overlay.visible = false)
+		_avatar_picker_overlay.visible = false
+		_drive())
 	_avatar_picker_box.add_child(cancel)
 	_avatar_picker_overlay.visible = true
 
@@ -2331,6 +2405,14 @@ func _pick_up_phone(pid: int) -> void:
 
 
 func _return_to_table() -> void:
+	# v1.25 audit: no peek/drag/deck-pull may survive onto the
+	# public table (stale peek is one missed guard from a leak).
+	_close_peek()
+	_drag = {}
+	_browse_id = -1
+	_deck_pull = {}
+	_clear_pair_ghost()
+	_clear_pull_card()
 	table_public = true
 	_picked_up_for = -1
 	viewer_id = -1
@@ -2374,10 +2456,17 @@ func press_nope_button(pid: int) -> bool:
 		return false
 	# v1.9 claim: first circle press stops the reaction bar and
 	# starts that player's 4s timer to play their Nope. Identical
-	# for a bluff (hand opens the same; expiry resolves the action).
-	if game_mode == "table" and is_human(pid):
+	# for a bluff (hand opens the same; expiry resumes the window).
+	if game_mode == "table" and is_human(pid) \
+			and engine.state.player_by_id(pid).is_alive:
 		if _claim_pid >= 0:
 			return false # someone already claimed this window
+		var claim_key := _pending_signature()
+		var used: Dictionary = _claim_used.get(claim_key, {})
+		if bool(used.get(pid, false)):
+			return false # already used their claim on this window
+		used[pid] = true
+		_claim_used = {claim_key: used}
 		_close_peek()
 		_claim_pid = pid
 		_claim_time_left = NOPE_CLAIM_SEC
@@ -2406,8 +2495,11 @@ func press_nope_button(pid: int) -> bool:
 
 # --------------------------------------------------------------- game flow
 
-## v1.9 claim expiry: the Nope was not played in time, so the
-## original action resolves now (pending window force-closed).
+## v1.25 audit: claim expiry must NOT force-resolve. A bluff /
+## ineligible (owner, last-Nope) claim otherwise shields the card
+## and locks out every real Nope. The remaining reaction window
+## resumes (with a minimum so others/bots can still react), and
+## each player may claim a given window only once.
 func _claim_expired() -> void:
 	if _claim_pid < 0:
 		return # idempotent: a resolved claim cannot expire twice
@@ -2415,8 +2507,8 @@ func _claim_expired() -> void:
 	_claim_time_left = 0.0
 	_close_peek()
 	if engine != null and engine.pending_open():
-		engine.advance_time(100000)
-		_drain_events_to_log()
+		engine.extend_pending_window(1500)
+		_nope_handled_signature = "" # bots re-evaluate on resume
 	selected_ids.clear()
 	if game_mode == "table":
 		_return_to_table()
@@ -2470,9 +2562,33 @@ func _maybe_start_steal() -> void:
 
 func _show_menu() -> void:
 	_generation += 1
+	_ai_busy = false
+	_ai_deadline_msec = 0
+	_draw_suspense_active = false
+	_suspense_deadline_msec = 0
+	_draw_reveal_active = false
+	_draw_reveal_deadline_msec = 0
+	_defuse_phase = ""
+	_defuse_player = -1
+	_kitten_reveal = {}
+	_pending_explosion = {}
 	_claim_pid = -1
+	_claim_time_left = 0.0
+	_claim_used.clear()
 	_steal_pid = -1
+	_steal_time_left = 0.0
 	_steal_opened = false
+	_edit_layout = false
+	viewer_id = -1
+	_close_peek()
+	_drag = {}
+	_browse_id = -1
+	_deck_pull = {}
+	_active_touches.clear()
+	_touch_gestures.clear()
+	_seat_drag = {}
+	_clear_pair_ghost()
+	_clear_pull_card()
 	if _stage_bar != null:
 		_stage_bar.visible = false
 	engine = null
@@ -2528,7 +2644,18 @@ func start_game(p_configs: Array, seed_value := 0,
 	log_lines.clear()
 	_nope_handled_signature = ""
 	_cover_mode = ""
+	_cover_for = -1
 	_ai_busy = false
+	_ai_deadline_msec = 0
+	_suspense_deadline_msec = 0
+	_draw_reveal_deadline_msec = 0
+	_claim_pid = -1
+	_claim_time_left = 0.0
+	_claim_used.clear()
+	_steal_pid = -1
+	_steal_time_left = 0.0
+	_steal_opened = false
+	_pending_ms_accum = 0.0
 	_drag = {}
 	_browse_id = -1
 	_deck_pull = {}
@@ -2548,6 +2675,12 @@ func start_game(p_configs: Array, seed_value := 0,
 	_defuse_player = -1
 	_pending_explosion = {}
 	_explosion_time_left = 0.0
+	_kitten_deadline_msec = 0
+	_explosion_deadline_msec = 0
+	if _settings_overlay != null:
+		_settings_overlay.visible = false
+	if _avatar_picker_overlay != null:
+		_avatar_picker_overlay.visible = false
 	_turn_banner_time = 0.0
 	_last_turn_banner_pid = -1
 	if _turn_banner != null:
@@ -2812,6 +2945,7 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	if _draw_suspense_active or engine == null:
 		return
 	_draw_suspense_active = true
+	_suspense_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 1800)
 	_suspense_token += 1
 	var token := _suspense_token
 	# v1.13: peek stays as the thumb left it — the hand must not
@@ -2834,7 +2968,12 @@ func _commit_draw_with_suspense(pid: int) -> void:
 	if token != _suspense_token:
 		return # a newer draw/restart owns the suspense state now
 	_draw_suspense_active = false
+	_suspense_deadline_msec = 0
 	_suspense_label.visible = false
+	if _game_paused():
+		_clear_pull_card()
+		_draw_anim_from = Vector2.INF
+		return # resume/settings-close drives again; no draw behind cover
 	if gen != _generation or engine == null:
 		_clear_pull_card()
 		_draw_anim_from = Vector2.INF
@@ -2853,10 +2992,14 @@ func _commit_draw_with_suspense(pid: int) -> void:
 ## explode holding it (core defuse_timeout). v1.14: timer starts
 ## immediately on the draw. Bots get a reaction delay and can miss.
 func _begin_defuse_flow(pid: int) -> void:
+	if engine == null or engine.state.stage != EKGameState.STAGE_DEFUSE \
+			or engine.acting_player_id() != pid:
+		return # v1.25 auto-defuse (empty pile) has no timer stage
 	if _defuse_player == pid and _defuse_phase in ["ready", "timing", "bot"]:
 		return # duplicate begin (double dismiss) must not restart it
 	_defuse_token += 1
 	_defuse_player = pid
+	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 9000)
 	if is_human(pid):
 		# v1.14 (Hosein): no «فهمیدم»/ready step — the timer
 		# starts immediately on the draw.
@@ -2873,6 +3016,7 @@ func _begin_defuse_flow(pid: int) -> void:
 
 
 func _start_defuse_timer(pid: int) -> void:
+	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 9000)
 	_defuse_phase = "timing"
 	_defuse_player = pid
 	_defuse_time_left = DEFUSE_TIMER_SEC
@@ -2898,27 +3042,51 @@ func _bot_defuse_sequence(pid: int) -> void:
 		if gen != _generation or token != _defuse_token or engine == null \
 				or engine.state.stage != EKGameState.STAGE_DEFUSE \
 				or _defuse_player != pid:
+			if gen == _generation and token == _defuse_token:
+				_defuse_phase = ""
+				_defuse_player = -1
+				_drive()
 			return
+		if _game_paused():
+			_defuse_phase = ""
+			_defuse_player = -1
+			return # watchdog restarts countdown after resume
 		_defuse_expired(pid)
 		return
 	await _delay(minf(reaction, DEFUSE_TIMER_SEC))
 	if gen != _generation or token != _defuse_token or engine == null \
 			or engine.state.stage != EKGameState.STAGE_DEFUSE \
 			or _defuse_player != pid:
+		if gen == _generation and token == _defuse_token:
+			_defuse_phase = ""
+			_defuse_player = -1
+			_drive()
 		return
+	if _game_paused():
+		_defuse_phase = ""
+		_defuse_player = -1
+		return # watchdog/resume restarts the bot reaction, paused
 	if reaction >= DEFUSE_TIMER_SEC:
 		_defuse_expired(pid)
 		return
 	_defuse_phase = "position"
+	_defuse_deadline_msec = 0
 	var action := _choose_ai_action(pid)
-	if action.is_empty() or String(action.get("type", "")) != "defuse":
+	if action.is_empty() or String(action.get("type", "")) != "defuse" \
+			or not _is_legal_action(pid, action):
 		action = _fallback_action(pid)
+	if not _is_legal_action(pid, action):
+		for m in engine.legal_moves(pid):
+			if String(m.get("type", "")) == "defuse":
+				action = m
+				break
 	_defuse_phase = ""
 	_defuse_player = -1
 	apply_ui_action(action)
 
 
 func _defuse_expired(pid: int) -> void:
+	_defuse_deadline_msec = 0
 	if _defuse_player != pid or _defuse_phase not in ["timing", "bot"] \
 			or engine == null \
 			or engine.state.stage != EKGameState.STAGE_DEFUSE:
@@ -2936,6 +3104,7 @@ func _defuse_card_played() -> void:
 	if _defuse_phase != "timing":
 		return
 	_defuse_phase = "position"
+	_defuse_deadline_msec = 0
 	_click()
 	_sig_overlays = ""
 	_refresh()
@@ -2944,8 +3113,10 @@ func _defuse_card_played() -> void:
 func _update_defuse_target() -> void:
 	if _defuse_target == null:
 		return
-	var show := _defuse_phase in ["timing", "bot"] \
-		and engine != null \
+	# Bot defuse is public suspense on the table; the drag target
+	# and instruction are only for the human who must drag.
+	var show := _defuse_phase == "timing" \
+		and engine != null and _game_panel.visible \
 		and engine.state.stage == EKGameState.STAGE_DEFUSE
 	_defuse_target.visible = show
 	if not show:
@@ -3023,7 +3194,130 @@ func _show_turn_banner(pid: int) -> void:
 	_turn_banner_time = 1.8
 
 
+## v1.25 progress watchdog. Hosein screenshot: bot owed 2, hand 1,
+## deck 1 (100% kitten), discard 41, eliminated seat — table clean
+## but bot never acted. Every async gate (ai busy, suspense, defuse,
+## claim, steal, kitten/explosion, draw reveal) was a single point
+## of permanent stall if its coroutine was lost or early-returned.
+## This reconciles stale gates against engine truth and re-drives
+## periodically, so a bot turn can never stall silently.
+func _game_paused() -> bool:
+	# v1.25 audit: edit-layout is a pause too — timers must not
+	# expire while seats are being dragged with input disabled.
+	return _edit_layout or _cover_mode != "" \
+		or (_settings_overlay != null and _settings_overlay.visible) \
+		or (_avatar_picker_overlay != null \
+		and _avatar_picker_overlay.visible)
+
+
+func _progress_watchdog(delta: float) -> void:
+	if engine == null or _game_paused():
+		return
+	if not (_game_panel.visible or _table_panel.visible):
+		return
+	var now := Time.get_ticks_msec()
+	var recovered := false
+	if _claim_pid >= 0 and not engine.pending_open():
+		_claim_pid = -1
+		_claim_time_left = 0.0
+		recovered = true
+	if _steal_pid >= 0 and engine.state.stage \
+			!= EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
+		_steal_pid = -1
+		_steal_time_left = 0.0
+		_steal_opened = false
+		recovered = true
+	if _defuse_phase != "" and engine.state.stage \
+			!= EKGameState.STAGE_DEFUSE:
+		_defuse_phase = ""
+		_defuse_player = -1
+		_defuse_token += 1
+		recovered = true
+	if not _kitten_reveal.is_empty() and (_kitten_overlay == null \
+			or not _kitten_overlay.visible \
+			or (_kitten_deadline_msec > 0 and now > _kitten_deadline_msec)):
+		_kitten_token += 1
+		_kitten_reveal = {}
+		if _kitten_overlay != null:
+			_kitten_overlay.visible = false
+		_kitten_deadline_msec = 0
+		_sig_overlays = ""
+		recovered = true
+	if _draw_suspense_active and _suspense_deadline_msec > 0 \
+			and now > _suspense_deadline_msec:
+		_suspense_token += 1
+		_draw_suspense_active = false
+		_suspense_deadline_msec = 0
+		_clear_pull_card()
+		_draw_anim_from = Vector2.INF
+		recovered = true
+	if _draw_reveal_active and _draw_reveal_deadline_msec > 0 \
+			and now > _draw_reveal_deadline_msec:
+		_draw_reveal_token += 1
+		_draw_reveal_active = false
+		_draw_reveal_for = -1
+		_draw_reveal_deadline_msec = 0
+		recovered = true
+	if _ai_busy and _ai_deadline_msec > 0 and now > _ai_deadline_msec:
+		_ai_token += 1 # invalidate the lost coroutine
+		_ai_busy = false
+		_ai_deadline_msec = 0
+		recovered = true
+	if recovered:
+		_watchdog_recoveries += 1
+		_refresh()
+		_drive()
+		return
+	# Second Hosein screenshot: bot drew, then table froze with
+	# deck 1 at 100%. A lost bot-defuse coroutine leaves phase
+	# "bot" as a legitimate-looking gate forever; deadline it.
+	if _defuse_phase in ["ready", "timing", "bot"] \
+			and engine.state.stage == EKGameState.STAGE_DEFUSE \
+			and _defuse_deadline_msec > 0 and now > _defuse_deadline_msec:
+		_watchdog_recoveries += 1
+		_defuse_deadline_msec = 0
+		_defuse_expired(_defuse_player)
+		return
+	# Lost defuse flow: stage waits but no timer owner exists.
+	if engine.state.stage == EKGameState.STAGE_DEFUSE \
+			and _defuse_phase == "" and _kitten_reveal.is_empty() \
+			and _pending_explosion.is_empty():
+		_begin_defuse_flow(engine.acting_player_id())
+		return
+	# Human acting but phone still on public table: normally a
+	# one-frame transition; only recover if it persists >1s
+	# (layout-toggle stall), never fight intentional table views.
+	var acting_now := engine.acting_player_id()
+	if acting_now >= 0 and is_human(acting_now) and table_public \
+			and not _edit_layout and not engine.pending_open() \
+			and _claim_pid < 0 and _steal_pid < 0:
+		if _watchdog_table_since == 0:
+			_watchdog_table_since = now
+	else:
+		_watchdog_table_since = 0
+	_watchdog_accum += delta
+	if _watchdog_accum < 0.35:
+		return
+	_watchdog_accum = 0.0
+	# Periodic re-drive: missed drive calls (layout toggle, stale
+	# gate cleared above, lost coroutine) recover within 0.35s.
+	# _drive is idempotent: bot scheduling is busy-guarded, pending
+	# bot-Nope scheduling is signature-guarded, human private entry
+	# only fires from the table.
+	if engine.state.phase == EKGameState.PHASE_PLAY \
+			and _pending_explosion.is_empty() \
+			and not _draw_suspense_active and not _draw_reveal_active \
+			and _kitten_reveal.is_empty() and _claim_pid < 0 \
+			and _steal_pid < 0 \
+			and _defuse_phase not in ["ready", "timing", "bot"]:
+		if acting_now >= 0 and is_human(acting_now) and table_public \
+				and now - _watchdog_table_since < 1000:
+			return
+		_drive()
+
+
 func _process(delta: float) -> void:
+	_progress_watchdog(delta)
 	# v1.18 scroll momentum (fling) with exponential decay.
 	for i in range(_scroll_momentum.size() - 1, -1, -1):
 		var m: Dictionary = _scroll_momentum[i]
@@ -3038,6 +3332,17 @@ func _process(delta: float) -> void:
 			_scroll_momentum.remove_at(i)
 		else:
 			_scroll_momentum[i] = m
+	if _game_paused():
+		# Deadlines are wall-clock; push them out while paused so a
+		# cover/settings visit cannot silently expire a reveal.
+		if _kitten_deadline_msec > 0:
+			_kitten_deadline_msec += int(delta * 1000.0) + 1
+		if _explosion_deadline_msec > 0:
+			_explosion_deadline_msec += int(delta * 1000.0) + 1
+		if _defuse_deadline_msec > 0:
+			_defuse_deadline_msec += int(delta * 1000.0) + 1
+		if _draw_reveal_deadline_msec > 0:
+			_draw_reveal_deadline_msec += int(delta * 1000.0) + 1
 	# v1.16 watchdog: dim overlays can NEVER stick (Hosein photo:
 	# dimmed table + clipped panel after kitten). Guaranteed clear.
 	if _kitten_overlay != null and _kitten_overlay.visible and _kitten_deadline_msec > 0 and Time.get_ticks_msec() > _kitten_deadline_msec:
@@ -3089,6 +3394,7 @@ func _process(delta: float) -> void:
 	_update_defuse_target()
 	# v1.7 defuse countdown (human timing + bot reaction share it).
 	if _defuse_phase in ["timing", "bot"] and engine != null \
+			and not _game_paused() \
 			and engine.state.stage == EKGameState.STAGE_DEFUSE:
 		_defuse_time_left -= delta * (20.0 if fast_mode else 1.0)
 		if _defuse_time_left <= 0.0 and _defuse_phase == "timing":
@@ -3100,7 +3406,8 @@ func _process(delta: float) -> void:
 				else "💣 دینامیت داره می‌ترکه! (%s)") \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 	# v1.7 explosion summary auto-dismiss.
-	if _explosion_overlay != null and _explosion_overlay.visible:
+	if _explosion_overlay != null and _explosion_overlay.visible \
+			and not _game_paused():
 		_explosion_time_left -= delta * (4.0 if fast_mode else 1.0)
 		if _explosion_time_left <= 0.0:
 			_finish_explosion_summary()
@@ -3116,12 +3423,13 @@ func _process(delta: float) -> void:
 			_stage_bar.value = maxf(0.0, _steal_time_left)
 		else:
 			_stage_bar.visible = false
-	if _claim_pid >= 0 and engine != null and engine.pending_open():
+	if _claim_pid >= 0 and engine != null and engine.pending_open() \
+			and not _game_paused():
 		_claim_time_left -= delta * (20.0 if fast_mode else 1.0)
 		if _claim_time_left <= 0.0:
 			_claim_expired()
 			return
-	if _steal_pid >= 0 and engine != null \
+	if _steal_pid >= 0 and engine != null and not _game_paused() \
 			and engine.state.stage == EKGameState.STAGE_CHOOSE_CARD_TO_GIVE:
 		_steal_time_left -= delta * (20.0 if fast_mode else 1.0)
 		if _table_bar != null and is_instance_valid(_table_bar) \
@@ -3150,11 +3458,16 @@ func _process(delta: float) -> void:
 		_layout_fan()
 	if engine == null or not (_game_panel.visible or _table_panel.visible):
 		return
-	if engine.pending_open() and _cover_mode == "" and _claim_pid < 0:
+	if engine.pending_open() and not _game_paused() and _claim_pid < 0:
 		# v1.9: a claim stops the reaction bar; only the 4s claim
 		# timer runs, then the original action resolves.
+		# v1.25: accumulate fractional ms (int truncation at high
+		# refresh rates could starve the pending clock).
 		var was_open := true
-		engine.advance_time(int(delta * 1000.0))
+		_pending_ms_accum += delta * 1000.0
+		var advance_ms := int(_pending_ms_accum)
+		_pending_ms_accum -= float(advance_ms)
+		engine.advance_time(advance_ms)
 		if was_open and not engine.pending_open():
 			_drain_events_to_log()
 			selected_ids.clear()
@@ -3309,6 +3622,23 @@ func _delay(seconds: float) -> void:
 	await get_tree().create_timer(0.02 if fast_mode else seconds).timeout
 
 
+## v1.25: an AI/fallback action must be in legal_moves, otherwise a
+## repeated illegal choice would retry forever and look like a stall.
+func _is_legal_action(pid: int, action: Dictionary) -> bool:
+	if engine == null or action.is_empty():
+		return false
+	for m in engine.legal_moves(pid):
+		if String(m.get("type", "")) != String(action.get("type", "")):
+			continue
+		var same := true
+		for key in ["card_id", "second_card_id", "target_id", "insert_index"]:
+			if m.has(key) and int(m[key]) != int(action.get(key, -999999)):
+				same = false
+		if same:
+			return true
+	return false
+
+
 func _schedule_ai_move(pid: int) -> void:
 	if _ai_busy and _ai_token_gen == _generation:
 		return
@@ -3316,6 +3646,7 @@ func _schedule_ai_move(pid: int) -> void:
 	# take ownership with a fresh token; the stale coroutine wakes,
 	# sees the token mismatch and neither acts nor clears busy.
 	_ai_busy = true
+	_ai_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 2500)
 	_ai_token += 1
 	_ai_token_gen = _generation
 	var token := _ai_token
@@ -3324,6 +3655,9 @@ func _schedule_ai_move(pid: int) -> void:
 	if token != _ai_token:
 		return
 	_ai_busy = false
+	_ai_deadline_msec = 0
+	if _game_paused():
+		return # resume/settings-close drives again
 	if gen != _generation or engine == null:
 		_drive() # reschedule for the current game instead of stalling
 		return
@@ -3331,8 +3665,13 @@ func _schedule_ai_move(pid: int) -> void:
 		_drive()
 		return
 	var action := _choose_ai_action(pid)
-	if action.is_empty():
+	if action.is_empty() or not _is_legal_action(pid, action):
 		action = _fallback_action(pid)
+	if action.is_empty() or not _is_legal_action(pid, action):
+		for m in engine.legal_moves(pid):
+			if String(m.get("type", "")) != "defuse_timeout":
+				action = m
+				break
 	if String(action.get("type", "")) == "draw_card" \
 			and engine.state.stage == EKGameState.STAGE_NONE:
 		_commit_draw_with_suspense(pid) # bots draw with suspense too
@@ -3356,8 +3695,16 @@ func _schedule_bot_nopes() -> void:
 
 
 func _bot_nope_sequence(gen: int, sig: String) -> void:
-	await _delay(0.8)
+	# v1.25: every bot must be evaluated inside the fixed window.
+	# Old 0.8 + 0.45/bot + 0.7 pulse could pass 3s with 4 bots.
+	await _delay(0.35)
+	if _game_paused():
+		_nope_handled_signature = ""
+		return # settings-close/resume reschedules; clock is paused
 	for pid in configs.size():
+		if _game_paused():
+			_nope_handled_signature = ""
+			return # resume reschedules; pending clock is paused
 		if gen != _generation or engine == null or not engine.pending_open():
 			return
 		if _pending_signature() != sig:
@@ -3386,15 +3733,18 @@ func _bot_nope_sequence(gen: int, sig: String) -> void:
 						tw.tween_property(bbtn, "scale",
 							Vector2(1.25, 1.25), 0.12)
 						tw.tween_property(bbtn, "scale", Vector2.ONE, 0.18)
-				await _delay(0.7)
+				await _delay(0.45)
 				if gen != _generation or engine == null \
 						or not engine.pending_open() \
 						or _pending_signature() != sig \
 						or _claim_pid >= 0:
 					return
+			if _game_paused():
+				_nope_handled_signature = ""
+				return
 			apply_ui_action(action)
 			return
-		await _delay(0.45)
+		await _delay(0.22)
 	# Nobody noped: the window still runs its full fixed duration.
 	# Closing early (or only when nobody can Nope) would leak hands.
 
@@ -5003,10 +5353,12 @@ func _control_has_point(c: Control, pos: Vector2) -> bool:
 
 
 func _can_draw() -> bool:
+	# v1.25 audit: no second action during draw suspense/reveal.
 	return viewer_id >= 0 and viewer_id == engine.acting_player_id() \
 		and is_human(viewer_id) and not engine.pending_open() \
 		and engine.state.stage == EKGameState.STAGE_NONE \
-		and _cover_mode == ""
+		and _cover_mode == "" and not _draw_suspense_active \
+		and not _draw_reveal_active and not _game_paused()
 
 
 func _card_centre_global(cid: int) -> Vector2:
@@ -5491,6 +5843,8 @@ func _fan_release(pos: Vector2) -> void:
 func _card_playable_now(card: Dictionary) -> bool:
 	if card.is_empty() or viewer_id < 0:
 		return false
+	if _draw_suspense_active or _draw_reveal_active:
+		return false # v1.25 audit: one committed action at a time
 	# v1.9 claim: only the Nope is playable, dragged to centre.
 	if _claim_pid >= 0:
 		return viewer_id == _claim_pid \
@@ -5668,6 +6022,9 @@ func _clear_pull_card() -> void:
 ## travels face-down into the hand position and is never revealed.
 func _animate_drawn_flip(card: Dictionary) -> void:
 	if card.is_empty() or not _game_panel.visible:
+		_draw_reveal_active = false
+		_draw_reveal_for = -1
+		_draw_reveal_deadline_msec = 0
 		_clear_pull_card()
 		_draw_anim_from = Vector2.INF
 		return
@@ -5748,10 +6105,14 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 
 func _finish_draw_reveal_later(gen: int, token: int) -> void:
 	await get_tree().create_timer(0.12 if fast_mode else 0.95).timeout
+	while _game_paused() and gen == _generation \
+			and token == _draw_reveal_token:
+		await get_tree().create_timer(0.05).timeout
 	if gen != _generation or token != _draw_reveal_token or engine == null:
 		return # a newer reveal/restart owns this state
 	_draw_reveal_active = false
 	_draw_reveal_for = -1
+	_draw_reveal_deadline_msec = 0
 	_refresh()
 	_drive()
 
@@ -5798,15 +6159,18 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(cv)
 	_kitten_box.add_child(row)
-	var has_defuse := engine.state.stage == EKGameState.STAGE_DEFUSE \
-		and engine.acting_player_id() == pid \
+	var defuse_stage := engine.state.stage == EKGameState.STAGE_DEFUSE \
+		and engine.acting_player_id() == pid
+	var has_defuse := defuse_stage \
 		and bool(engine.state.stage_data.get("has_defuse", true))
 	# v1.14 (Hosein): second person for the drawer, no «فهمیدم»
 	# button, and the defuse timer starts IMMEDIATELY.
 	var text := ""
 	if is_human(pid):
 		text = "گربهٔ انفجاری کشیدی!"
-		if has_defuse:
+		if not defuse_stage:
+			text += "\n🧯 خنثی شد!"
+		elif has_defuse:
 			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی روی دورریز!" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 		else:
@@ -5814,7 +6178,8 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 				% fa_num(int(DEFUSE_TIMER_SEC))
 	else:
 		text = "%s گربهٔ انفجاری کشید!" % player_label(pid)
-		text += "\n🧯 خنثی می‌کند…" if has_defuse \
+		text += "\n🧯 خنثی شد!" if not defuse_stage else \
+			"\n🧯 خنثی می‌کند…" if has_defuse \
 			else "\n💣 خنثی ندارد! دینامیت %s ثانیه دیگه منفجر می‌شه…" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 	_kitten_box.add_child(_label(text, 24, true))
@@ -5826,6 +6191,8 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 	# Reveal dismisses itself; no tap needed.
 	var gen := _generation
 	await _delay(1.1)
+	while _game_paused() and gen == _generation and token == _kitten_token:
+		await get_tree().create_timer(0.05).timeout
 	if token != _kitten_token or gen != _generation or engine == null:
 		return
 	if _kitten_reveal.is_empty():
@@ -5906,8 +6273,7 @@ func _refresh_overlays(view: Dictionary) -> void:
 		and _kitten_reveal.is_empty() \
 		and not engine.pending_open() \
 		and not (game_mode == "table" and table_public) \
-		and (not _peek_required() or _peek_open
-			or _defuse_phase == "position")
+		and (not _peek_required() or _peek_open)
 	_target_overlay.visible = target_open
 	if _target_overlay.visible and rebuild:
 		_build_target(stage)
@@ -6206,6 +6572,7 @@ func _drain_events_to_log() -> void:
 				and int(event.get("player_id", -1)) == viewer_id \
 				and viewer_id >= 0 and is_human(viewer_id):
 			_draw_reveal_active = true
+			_draw_reveal_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 2500)
 			_draw_reveal_for = viewer_id
 			_animate_drawn_flip(event.get("card", {}))
 		if event.has("visible_to"):
@@ -7278,15 +7645,26 @@ func run_smoke() -> bool:
 		failures.append("v1.9 claim Nope drag did not nope the favor")
 	if not _table_panel.visible:
 		failures.append("v1.9 phone did not return to table after Nope")
-	# Bluff claim by a player with no Nope: identical claim, expiry
-	# resolves the original (noped favor -> favor proceeds).
+	# Bluff claim by a player with no Nope: identical claim, but
+	# v1.25 expiry RESUMES the window (no shielding); it then
+	# resolves normally when the remaining window runs out.
 	press_nope_button(2)
 	if _claim_pid != 2:
 		failures.append("v1.9 bluff claim did not start")
 	_claim_expired()
 	await get_tree().process_frame
+	if not engine.pending_open():
+		failures.append("v1.25 claim expiry force-resolved pending")
+	press_nope_button(2)
+	if _claim_pid >= 0:
+		failures.append("v1.25 repeat claim on same window allowed")
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
 	if engine.pending_open():
-		failures.append("v1.9 claim expiry did not resolve pending")
+		failures.append("v1.25 resumed window did not resolve")
 	# Steal: fresh favor (the first was noped), resolve, choose
 	# victim -> 5s bar on the table.
 	var favor_actor := engine.acting_player_id()
@@ -8195,6 +8573,239 @@ func run_smoke() -> bool:
 			print("V124 PERF frame layout+animate 50 cards: %.1f usec"
 				% (float(Time.get_ticks_usec() - lt0) / 200.0))
 			_peek_anchor_up()
+	# --- v1.25 bot-stall watchdog + full gameplay audit fixes.
+	# Exact Hosein screenshot rig: player2 bot owed 2, hand 1,
+	# player3 eliminated, deck 1 kitten (100%), discard 41 Attack
+	# on top, player1 human hand 9. Every possible bot card and
+	# difficulty must make progress, never stall on the table.
+	fast_mode = true
+	var rig125 := func(bot_card: String, difficulty: String) -> void:
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "بازیکن ۱"},
+			{"kind": "ai", "difficulty": difficulty, "name": "بازیکن ۲"},
+			{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۳"},
+		], 20261227, 400, "table", [0, 1, 2])
+		engine.state.play_order = [0, 1, 2]
+		engine.state.current_pos = 1
+		engine.state.turns_remaining = 3 # owed 2
+		var human_hand125: Array = []
+		for i in 9:
+			human_hand125.append(EKCard.new(3000 + i, EKCard.SKIP, 0))
+		engine.state.player_by_id(0).hand = human_hand125
+		engine.state.player_by_id(1).hand = [
+			EKCard.new(3010, bot_card, 1 if bot_card == EKCard.CAT_CARD else 0)]
+		engine.state.player_by_id(2).hand = []
+		engine.state.player_by_id(2).is_alive = false
+		engine.state.dead_players = [2]
+		engine.state.draw_pile = [
+			EKCard.new(3020, EKCard.EXPLODING_KITTEN, 0)]
+		var discard125: Array = []
+		for i in 40:
+			discard125.append(EKCard.new(3100 + i, EKCard.SKIP, 0))
+		discard125.append(EKCard.new(3140, EKCard.ATTACK, 0))
+		engine.state.discard_pile = discard125
+		table_public = true
+		viewer_id = -1
+		_game_panel.visible = false
+		_table_panel.visible = true
+		_rebuild_table()
+		_refresh()
+	for diff125 in ["easy", "medium", "hard"]:
+		for card125 in [EKCard.ATTACK, EKCard.SKIP, EKCard.SHUFFLE,
+				EKCard.FAVOR, EKCard.SEE_THE_FUTURE, EKCard.DEFUSE,
+				EKCard.NOPE, EKCard.CAT_CARD]:
+			rig125.call(card125, diff125)
+			_drive()
+			var progressed125 := false
+			for wait125 in 120:
+				await get_tree().create_timer(0.025).timeout
+				if engine.state.phase == EKGameState.PHASE_GAME_OVER \
+						or engine.acting_player_id() == 0 \
+						or engine.state.discard_pile.size() > 41:
+					progressed125 = true
+					break
+			if not progressed125:
+				failures.append("v1.25 screenshot rig stalled diff=%s card=%s stage=%s defuse=%s busy=%s" % [diff125, card125, engine.state.stage, _defuse_phase, str(_ai_busy)])
+			if _defuse_phase != "" and engine.state.stage != EKGameState.STAGE_DEFUSE:
+				failures.append("v1.25 stale defuse phase diff=%s card=%s" % [diff125, card125])
+	# Gate injection: each stale gate alone must recover.
+	for gate125 in ["ai", "suspense", "defuse", "claim", "steal",
+			"kitten", "reveal"]:
+		rig125.call(EKCard.NOPE, "medium")
+		match gate125:
+			"ai":
+				_ai_busy = true
+				_ai_token_gen = _generation
+				_ai_deadline_msec = Time.get_ticks_msec() - 1
+			"suspense":
+				_draw_suspense_active = true
+				_suspense_deadline_msec = Time.get_ticks_msec() - 1
+			"defuse":
+				_defuse_phase = "bot"
+				_defuse_player = 1
+			"claim":
+				_claim_pid = 0
+			"steal":
+				_steal_pid = 0
+			"kitten":
+				_kitten_reveal = {"player_id": 1, "card": {}}
+				_kitten_overlay.visible = false
+			"reveal":
+				_draw_reveal_active = true
+				_draw_reveal_deadline_msec = Time.get_ticks_msec() - 1
+		_process(0.4)
+		var recovered125 := false
+		for wait125 in 120:
+			await get_tree().create_timer(0.025).timeout
+			if engine.state.phase == EKGameState.PHASE_GAME_OVER \
+					or engine.state.discard_pile.size() > 41:
+				recovered125 = true
+				break
+		if not recovered125:
+			failures.append("v1.25 gate %s did not recover" % gate125)
+	# Auto-defuse at empty pile: no defuse stage, no timer gate.
+	rig125.call(EKCard.DEFUSE, "medium")
+	engine.state.current_pos = 0
+	engine.state.turns_remaining = 1
+	engine.state.player_by_id(0).hand = [EKCard.new(3200, EKCard.DEFUSE, 0)]
+	table_public = false
+	_picked_up_for = 0
+	viewer_id = 0
+	_table_panel.visible = false
+	_game_panel.visible = true
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	await get_tree().create_timer(0.2).timeout
+	if engine.state.stage != EKGameState.STAGE_NONE or _defuse_phase != "":
+		failures.append("v1.25 human auto-defuse left gate stage=%s phase=%s" % [engine.state.stage, _defuse_phase])
+	# Direct restart clears claim/steal gates.
+	_claim_pid = 0
+	_steal_pid = 0
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "ai", "difficulty": "medium", "name": "ب"},
+	], 777, 400)
+	if _claim_pid >= 0 or _steal_pid >= 0:
+		failures.append("v1.25 restart kept claim/steal gate")
+	# Eliminated human cannot claim/freeze a Nope window.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "ai", "difficulty": "medium", "name": "ب"},
+		{"kind": "human", "difficulty": "", "name": "ج"},
+	], 778, 3000, "table", [0, 1, 2])
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 0
+	engine.state.player_by_id(2).is_alive = false
+	engine.state.player_by_id(2).hand = []
+	engine.state.player_by_id(0).hand = [EKCard.new(3300, EKCard.ATTACK, 0)]
+	table_public = true
+	_table_panel.visible = true
+	_game_panel.visible = false
+	_rebuild_table()
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 3300})
+	press_nope_button(2)
+	if _claim_pid >= 0:
+		failures.append("v1.25 eliminated player claimed Nope window")
+	# Second screenshot rig: player3 bot drew then froze, hand 4,
+	# player2 bot hand 10, player1 eliminated, deck 1 kitten,
+	# discard 37 Shuffle on top. Drawn-kitten defuse stage with a
+	# lost/stale timer owner must recover in every variant.
+	for variant125 in ["lost", "stale_bot", "stale_timing"]:
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "بازیکن ۱"},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲"},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۳"},
+		], 20261228, 400, "table", [0, 1, 2])
+		engine.state.play_order = [0, 1, 2]
+		engine.state.current_pos = 2
+		engine.state.turns_remaining = 1
+		engine.state.player_by_id(0).hand = []
+		engine.state.player_by_id(0).is_alive = false
+		engine.state.dead_players = [0]
+		var p2hand125: Array = []
+		for i in 10:
+			p2hand125.append(EKCard.new(3400 + i, EKCard.SKIP, 0))
+		engine.state.player_by_id(1).hand = p2hand125
+		engine.state.player_by_id(2).hand = [
+			EKCard.new(3420, EKCard.EXPLODING_KITTEN, 0),
+			EKCard.new(3421, EKCard.DEFUSE, 0),
+			EKCard.new(3422, EKCard.NOPE, 0),
+			EKCard.new(3423, EKCard.CAT_CARD, 1)]
+		engine.state.draw_pile = [EKCard.new(3430, EKCard.EXPLODING_KITTEN, 0)]
+		var discard2_125: Array = []
+		for i in 36:
+			discard2_125.append(EKCard.new(3500 + i, EKCard.SKIP, 0))
+		discard2_125.append(EKCard.new(3536, EKCard.SHUFFLE, 0))
+		engine.state.discard_pile = discard2_125
+		engine.state.stage = EKGameState.STAGE_DEFUSE
+		engine.state.stage_player_id = 2
+		engine.state.stage_data = {"has_defuse": true}
+		table_public = true
+		viewer_id = -1
+		_game_panel.visible = false
+		_table_panel.visible = true
+		_rebuild_table()
+		_refresh()
+		if variant125 == "stale_bot":
+			_defuse_phase = "bot"
+			_defuse_player = 2
+			_defuse_deadline_msec = Time.get_ticks_msec() - 1
+		elif variant125 == "stale_timing":
+			_defuse_phase = "timing"
+			_defuse_player = 2
+			_defuse_time_left = 6.0
+			_defuse_deadline_msec = Time.get_ticks_msec() - 1
+		_process(0.4)
+		var progressed2_125 := false
+		for wait125 in 160:
+			await get_tree().create_timer(0.025).timeout
+			if engine.state.phase == EKGameState.PHASE_GAME_OVER \
+					or engine.state.stage != EKGameState.STAGE_DEFUSE \
+					or engine.state.discard_pile.size() > 37:
+				progressed2_125 = true
+				break
+		if not progressed2_125:
+			failures.append("v1.25 second screenshot rig stalled variant=%s phase=%s" % [variant125, _defuse_phase])
+	# v1.25 audit: owner claim cannot shield; after expiry another
+	# human can still claim and Nope.
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "الف"},
+		{"kind": "human", "difficulty": "", "name": "ب"},
+		{"kind": "ai", "difficulty": "medium", "name": "ج"},
+	], 779, 3000, "table", [0, 1, 2])
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 0
+	engine.state.player_by_id(0).hand = [EKCard.new(3600, EKCard.ATTACK, 0)]
+	engine.state.player_by_id(1).hand = [EKCard.new(3601, EKCard.NOPE, 0)]
+	table_public = true
+	_table_panel.visible = true
+	_game_panel.visible = false
+	_rebuild_table()
+	apply_ui_action({"type": "play_card", "player_id": 0, "card_id": 3600})
+	press_nope_button(0) # owner bluff-claims own card
+	if _claim_pid != 0:
+		failures.append("v1.25 owner claim visual missing")
+	_claim_expired()
+	if not engine.pending_open():
+		failures.append("v1.25 owner claim shielded the card")
+	press_nope_button(1)
+	if _claim_pid != 1:
+		failures.append("v1.25 real Nope claim blocked after bluff")
+	_claim_expired()
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	# v1.25 audit: edit-layout pauses timers; suspense blocks input.
+	_edit_layout = true
+	if not _game_paused():
+		failures.append("v1.25 edit layout does not pause timers")
+	_edit_layout = false
+	_draw_suspense_active = true
+	if _can_draw() or _card_playable_now({"id": 1, "name": EKCard.SKIP}):
+		failures.append("v1.25 input allowed during draw suspense")
+	_draw_suspense_active = false
+	# Illegal AI action is rejected by the legal-move guard.
+	if _is_legal_action(1, {"type": "play_card", "player_id": 1, "card_id": 999999}):
+		failures.append("v1.25 illegal AI action passed guard")
+	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,

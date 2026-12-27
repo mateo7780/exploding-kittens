@@ -487,3 +487,43 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.24.apk` (30,580,252 bytes), sha256
   7691ec2a0dbcdad2b795d6688d41bf3bf00bfdf4cb05d6f46981345b0f060d72.
   On-phone test pending Hosein's report.
+
+## v1.25 — bot-stall fix + full gameplay audit
+- Root cause (Hosein screenshots, deck 1 = 100% kitten): drawing
+  the kitten with a Defuse when the pile empties auto-defuses in
+  the engine (no defuse stage), but the UI unconditionally
+  started the defuse timer flow; its coroutine returned without
+  clearing the phase gate, and `_drive()` early-returned on that
+  gate forever — clean table, bot never acts. Human variant same.
+- Fix: defuse flow only when the engine is really in defuse
+  stage; auto-defuse shows «خنثی شد!»; plus a progress watchdog
+  reconciling every async gate (AI busy, suspense, draw reveal,
+  kitten, claim, steal, defuse) against engine truth with
+  deadlines and periodic re-drive, so no lost coroutine can
+  stall a turn. Second screenshot (bot drew, then froze in
+  defuse stage) covered by defuse-deadline recovery.
+- Audit fixes: Nope claim expiry resumes the remaining window
+  instead of force-resolving (bluff/owner claim cannot shield a
+  card; one claim per player per window; bots re-evaluate);
+  eliminated player cannot claim; bot Nope sequence fits the 3s
+  window with 4 bots; illegal/empty AI action falls back to a
+  legal move; pending clock accumulates fractional ms; timers
+  pause behind privacy cover/settings/avatar picker/edit-layout
+  and async wakes re-check pause; input blocked during draw
+  suspense/reveal; defuse reinsert position peek-gated again;
+  bot defuse drag-target panel no longer shows on public table;
+  return-to-table/menu/start clear peek, gestures and all gates;
+  engine setup validation no longer destroys previous game,
+  pre-setup calls guarded, view_for deep-copies pending/future.
+- Core rules verified vs source (setup counts, attack stacking,
+  favor/steal, Nope parity, defuse/elimination/win, deck end):
+  no core rule bug found.
+- Tests: core 444, AI 881, table 60, UI smoke PASS incl. exact
+  screenshot rigs (bot owed 2 hand 1 deck 1 discard 41; bot drew
+  hand 4 deck 1 discard 37), gate-injection recovery, claim
+  shielding, auto-defuse. Screenshots screenshots/v125/
+  menu/table/botturn/botdrew normal + tall 720x1600 judged.
+- Android v1.25 (code 26), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.25.apk` (30,592,540 bytes), sha256
+  c5b6fcd8f7c5efaffb08ac0b9bf9454caef47a64e86ea455cb787fba2c137c7e.
+  On-phone test pending Hosein's report.
