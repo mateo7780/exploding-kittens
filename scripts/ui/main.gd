@@ -18,7 +18,17 @@ const PENDING_WINDOW_MS := 3000
 ## v1.5 touch intent (Hosein): NO hold timer. Pulling a card up this
 ## far picks it up instantly; then sideways drag reorders it.
 ## Sideways slides before pickup only browse/enlarge.
-const PICKUP_PULL_PX := 30.0
+const PICKUP_PULL_PX := 24.0 # v1.24: was 30 (freeze makes 24 safe)
+## v1.24 fan gesture tuning (fan-drag-sim REPORT.md): direction lock
+## browse vs pickup, focus freeze once a vertical-dominant pull is
+## 12px up, browse hysteresis 7px x / 10px y on the visible-strip
+## boundary, reorder insert hysteresis 0.15 slot, anim rate 18/s.
+const FAN_FREEZE_PULL_PX := 12.0
+const FAN_HYST_X := 7.0
+const FAN_HYST_Y := 10.0
+const FAN_INSERT_HYST := 0.15 # slots
+const FAN_ANIM_RATE := 18.0
+const FAN_PICKED_SCALE := 1.18
 ## v1.4 draw-by-pulling: the deck card must be pulled at least this far
 ## toward the player's own seat/hand (down, in the private view) and
 ## released there to commit the draw; releasing earlier snaps it back.
@@ -88,6 +98,14 @@ var _browse_point_target := Vector2.INF # finger point (hand-local)
 var _browse_scroll_active := false
 var _browse_strength := 0.0
 var _fan_layout_count := 0 # smoke: motion must not rebuild the hand
+# v1.24 perf: id -> card dict cache for the viewer's hand, rebuilt
+# only when the hand fingerprint changes. The motion path never
+# calls engine.view_for() (was: ~200 view rebuilds per motion event
+# at 50 cards via _card_in_hand inside the hit-test loops).
+var _hand_card_cache: Dictionary = {}
+var _hand_cache_key := ""
+var _fan_hit_count := 0 # smoke/perf: hit-tests performed
+var _fan_perf_last_usec := 0 # last browse/picked motion script time
 # v1.12 race guards: every async owner carries a token; a stale
 # coroutine/tween/timer can never clear a newer owner's state.
 var _peek_token := 0
@@ -405,9 +423,9 @@ func _setup_screenshot_state(state_name: String) -> void:
 	var hand_global := _hand_box.get_global_rect()
 	match state_name:
 		"browse":
-			var p := _card_centre_global(903)
+			var p := _card_strip_global(903)
 			_fan_press(p, _card_in_hand(903))
-			_fan_motion(_card_centre_global(905), Vector2(300, 0))
+			_fan_motion(_card_strip_global(905), Vector2(300, 0))
 		"pickup":
 			var p := _card_centre_global(902)
 			_fan_press(p, _card_in_hand(902))
@@ -547,8 +565,8 @@ func _setup_screenshot_state(state_name: String) -> void:
 				if cvb != null and is_instance_valid(cvb):
 					cvb.position = _fan_targets[cid]["pos"]
 					cvb.rotation_degrees = float(_fan_targets[cid]["rot"])
-			_fan_press(_card_centre_global(1001), _card_in_hand(1001))
-			_fan_motion(_card_centre_global(1007), Vector2(300, 0))
+			_fan_press(_card_strip_global(1001), _card_in_hand(1001))
+			_fan_motion(_card_strip_global(1007), Vector2(300, 0))
 		"tablepending", "claim", "steal":
 			# v1.9 table stage: bar + coloured circles, claim, steal.
 			fast_mode = false
@@ -726,8 +744,65 @@ func _setup_screenshot_state(state_name: String) -> void:
 				if cvf != null and is_instance_valid(cvf):
 					cvf.position = _fan_targets[cid]["pos"]
 					cvf.rotation_degrees = float(_fan_targets[cid]["rot"])
-			_fan_press(_card_centre_global(1631), _card_in_hand(1631))
-			_fan_motion(_card_centre_global(1640), Vector2(300, 0))
+			_fan_press(_card_strip_global(1631), _card_in_hand(1631))
+			_fan_motion(_card_strip_global(1640), Vector2(300, 0))
+		"fan8", "fan20", "fan50":
+			# v1.24: fan layout at 8/20/50 cards, browse focus on
+			# a bottom-row card (visible-strip aim).
+			var fan_n := int(state_name.trim_prefix("fan"))
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261227, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			_cover_mode = ""
+			_enter_private_view(0)
+			var types124 := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
+				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
+				EKCard.CAT_CARD, EKCard.DEFUSE]
+			var hand124: Array = []
+			for i in fan_n:
+				var t124 := String(types124[i % types124.size()])
+				hand124.append(EKCard.new(2100 + i, t124,
+					1 if t124 == EKCard.CAT_CARD else 0))
+			engine.state.player_by_id(0).hand = hand124
+			_hand_order[0] = []
+			for i in fan_n:
+				_hand_order[0].append(2100 + i)
+			_sig_hand = ""
+			_sig_piles = ""
+			_turn_banner_time = 0.0
+			if _turn_banner != null:
+				_turn_banner.visible = false
+			_peek_anchor_down()
+			_refresh()
+			await get_tree().create_timer(0.4).timeout
+			for cid in _fan_targets.keys():
+				var cv124 = _hand_views.get(cid)
+				if cv124 != null and is_instance_valid(cv124):
+					cv124.position = _fan_targets[cid]["pos"]
+					cv124.rotation_degrees = float(
+						_fan_targets[cid]["rot"])
+					cv124.scale = Vector2.ONE
+			var counts124 := _fan_row_counts(fan_n)
+			var bottom_start124 := fan_n - int(counts124[-1])
+			var focus124 := 2100 + bottom_start124 \
+				+ int(counts124[-1]) / 2
+			_fan_press(_card_strip_global(focus124 - 2),
+				_card_in_hand(focus124 - 2))
+			_fan_motion(_card_strip_global(focus124), Vector2(300, 0))
+			_browse_point = _browse_point_target
+			_browse_strength = 1.0
+			_layout_fan()
+			for cid in _fan_targets.keys():
+				var cv124b = _hand_views.get(cid)
+				if cv124b != null and is_instance_valid(cv124b):
+					cv124b.position = _fan_targets[cid]["pos"]
+					cv124b.rotation_degrees = float(
+						_fan_targets[cid]["rot"])
+					cv124b.scale = _fan_targets[cid]["scale"]
 		"explosion":
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
@@ -3861,7 +3936,8 @@ func _refresh_hand(view: Dictionary) -> void:
 			if cv.get_parent() != null:
 				cv.get_parent().remove_child(cv)
 			_hand_box.add_child(cv)
-		_hand_box.move_child(cv, i)
+		if cv.get_index() != i:
+			_hand_box.move_child(cv, i)
 		var playable := false
 		if stage == EKGameState.STAGE_DEFUSE and _defuse_phase == "timing" \
 				and viewer_id == acting \
@@ -3892,15 +3968,21 @@ func _refresh_hand(view: Dictionary) -> void:
 ## of the screen. Computes target transforms; _process lerps cards to
 ## them, so neighbours part smoothly around a dragged card's live
 ## reorder slot and everything settles softly on release.
-## v1.11 (Hosein): large hands go two-row instead of shrinking into
-## one unreadable strip; a third row only when the hand is very big.
-## <=8 cards: 1 row, 9-16: 2 rows, >16: 3 rows.
+## v1.11 (Hosein): large hands go multi-row instead of shrinking
+## into one unreadable strip. v1.24 (fan-drag-sim): up to five rows
+## so a 50-card hand fits inside the thumb insets with a readable
+## ~46px visible strip instead of overflowing 87px per side.
+## <=8: 1 row, 9-16: 2, 17-27: 3, 28-40: 4, 41+: 5.
 func _fan_rows(n: int) -> int:
 	if n <= 8:
 		return 1
 	if n <= 16:
 		return 2
-	return 3
+	if n <= 27:
+		return 3
+	if n <= 40:
+		return 4
+	return 5
 
 
 ## Cards per row, balanced; earlier rows (top) fill first.
@@ -3926,8 +4008,10 @@ func _fan_card_size() -> Vector2:
 	if _hand_box != null and _hand_box.size.y > 100.0:
 		box_h = _hand_box.size.y
 	# Rows overlap by ~48% of card height; fit the whole stack.
+	# v1.24: height floor 168 -> 100 so 4-5 rows fit the box
+	# instead of spilling above it (focus scale is absolute, below).
 	var h := box_h / (1.0 + 0.52 * float(rows - 1))
-	h = clampf(h, 168.0, CARD_SIZE.y)
+	h = clampf(h, 100.0, CARD_SIZE.y)
 	return Vector2(h * 0.714, h)
 
 
@@ -3964,9 +4048,12 @@ func _layout_fan() -> void:
 		max_row = maxi(max_row, int(c))
 	var spacing := card_size.x * 0.62
 	if max_row > 1:
+		# v1.24: no 34px floor — it pushed 35-50 card rows past the
+		# thumb insets. Rows now shrink the card instead, so the
+		# fitted spacing (~46px at 50) always fits the width.
 		spacing = minf(spacing,
 			(width - card_size.x - 8.0) / float(max_row - 1))
-		spacing = maxf(spacing, 34.0)
+		spacing = maxf(spacing, 18.0)
 	# Row geometry: bottom row sits at the box bottom, upper rows
 	# step up by 52% of card height so their faces stay readable.
 	var row_step := card_size.y * 0.52
@@ -3988,6 +4075,11 @@ func _layout_fan() -> void:
 		for c in int(counts[r]):
 			slot_row.append(r)
 			slot_col.append(c)
+	var focus_row := -1
+	var focus_col := -1
+	if _browse_id >= 0 and _fan_slots.has(_browse_id):
+		focus_row = int(_fan_slots[_browse_id].get("row", -1))
+		focus_col = int(_fan_slots[_browse_id].get("col", -1))
 	for i in n:
 		var cv: EKCardView = cards[i]
 		var cid := int(cv.card.get("id", -1))
@@ -4012,9 +4104,24 @@ func _layout_fan() -> void:
 		var partner := cid == partner_id
 		var base_pos := Vector2(x, y + absf(t) * 6.0)
 		# Stable slot geometry for hit-testing (pre-lift/pre-scale).
-		_fan_slots[cid] = {"centre": base_pos + card_size * 0.5,
-			"row": row, "col": col, "spacing": spacing, "idx": i,
-			"card_size": card_size}
+		# v1.24: reuse the slot dict in place (no per-frame dict
+		# allocation in the layout/motion path) and record the
+		# visible-strip geometry: a covered card shows only its
+		# left `spacing` px; the last card of a row shows fully.
+		var strip_w := card_size.x if col >= row_n - 1 else spacing
+		var slot_d: Dictionary = _fan_slots.get(cid, {})
+		slot_d["centre"] = base_pos + card_size * 0.5
+		slot_d["left"] = base_pos.x
+		slot_d["top"] = base_pos.y
+		slot_d["row"] = row
+		slot_d["col"] = col
+		slot_d["row_n"] = row_n
+		slot_d["spacing"] = spacing
+		slot_d["strip_w"] = strip_w
+		slot_d["idx"] = i
+		slot_d["card_size"] = card_size
+		slot_d["z"] = row * 40 + col
+		_fan_slots[cid] = slot_d
 		# v1.23 SINGLE focus: cards overlap in layers, so a shared
 		# area belongs to exactly one (topmost) card. Only
 		# _browse_id ever lifts/enlarges; neighbours (same row or
@@ -4027,9 +4134,16 @@ func _layout_fan() -> void:
 				and not _drag.is_empty() \
 				and String(_drag.get("state", "")) == "browse":
 			var centre0 := base_pos + card_size * 0.5
-			var dx := (centre0.x - _browse_point.x) / maxf(spacing, 28.0)
-			browse_dx = dx
-			var dy := (centre0.y - _browse_point.y) \
+			# Parting distance in SLOT units from the focused
+			# card (v1.24: finger sits on the visible strip, far
+			# from covered centres, so pixel distance to the
+			# finger would under-part neighbours).
+			var dx := float(col - focus_col) if focus_col >= 0 else \
+				(centre0.x - _browse_point.x) / maxf(spacing, 28.0)
+			browse_dx = dx if dx != 0.0 else \
+				signf(centre0.x - _browse_point.x)
+			var dy := float(row - focus_row) if focus_row >= 0 else \
+				(centre0.y - _browse_point.y) \
 				/ maxf(card_size.y * 0.52, 40.0)
 			if cid == _browse_id:
 				# Full focus weight (strength ramps on scroll start;
@@ -4046,8 +4160,16 @@ func _layout_fan() -> void:
 		# Lower rows draw above upper rows; browse/pickup above all.
 		var z := row * 40 + col
 		if browse_w > 0.001:
-			lift = (154.0 if rows == 1 else 126.0) * browse_w # v1.22 higher
-			var bs := 1.0 + (0.44 if rows == 1 else 0.46) * browse_w # v1.22 larger
+			# v1.24: focus scale from an absolute visual-height
+			# target (~315px, clamp 1.35..2.2) so small 4-5 row
+			# cards still enlarge to a readable size; 1-3 row
+			# hands keep the v1.22 lift/scale feel.
+			var lift_full := 154.0 if rows == 1 else \
+				(126.0 if rows <= 3 else 104.0)
+			lift = lift_full * browse_w
+			var bs_full := clampf(315.0 / card_size.y, 1.35, 2.2) \
+				if rows >= 4 else (1.44 if rows == 1 else 1.46)
+			var bs := 1.0 + (bs_full - 1.0) * browse_w
 			scale_v = Vector2(bs, bs)
 			if cid == _browse_id:
 				z = 150
@@ -4063,26 +4185,46 @@ func _layout_fan() -> void:
 		if part_w > 0.001:
 			# Neighbours only part sideways; no lift, no enlarge.
 			pos.x += signf(browse_dx) * 46.0 * part_w
+		if browse_w > 0.001 and cid == _browse_id:
+			# v1.24 hit/visual agreement: the finger grabs the
+			# visible left strip, so centre the enlarged card on
+			# that strip (not on the covered card centre, which
+			# sat 37-83px right of the finger). Last-in-row cards
+			# show fully and need no shift.
+			pos.x -= (card_size.x - strip_w) * 0.5 * browse_w
 		if browse_w > 0.5:
-			# Keep the enlarged card fully on screen.
+			# Keep the enlarged card's visual rect on screen
+			# (pivot is bottom-centre, so visual left = pos.x +
+			# card_size.x * (1 - scale) / 2).
 			var bw := card_size.x * scale_v.x
-			pos.x = clampf(pos.x, inset - 40.0,
-				inset + width - bw + 40.0)
-		if cv.size != card_size:
-			cv.custom_minimum_size = card_size
-			cv.size = card_size
-		var pivot := Vector2(card_size.x * 0.5, card_size.y)
-		if cv.pivot_offset != pivot:
-			cv.pivot_offset = pivot
-		_fan_targets[cid] = {"pos": pos,
-			"rot": t * 8.0 * (1.0 - browse_w),
-			"scale": scale_v, "z": z, "row": row,
-			"focus_w": browse_w}
-		if cv.position == Vector2.ZERO:
-			cv.position = pos
-			cv.rotation_degrees = t * 8.0
-		if cv.z_index != z:
-			cv.z_index = z
+			var vis_left := pos.x + (card_size.x - bw) * 0.5
+			var clamped := clampf(vis_left, inset - 56.0,
+				inset + width - bw + 56.0)
+			pos.x += clamped - vis_left
+		# v1.24 visible-only view writes: hidden views keep their
+		# slot/target geometry (privacy + reopen snap) but get no
+		# Control property writes in the per-frame layout path.
+		var view_visible := cv.visible and _hand_box.visible
+		if view_visible:
+			if cv.size != card_size:
+				cv.set_card_size(card_size)
+			var pivot := Vector2(card_size.x * 0.5, card_size.y)
+			if cv.pivot_offset != pivot:
+				cv.pivot_offset = pivot
+		var target_d: Dictionary = _fan_targets.get(cid, {})
+		target_d["pos"] = pos
+		target_d["rot"] = t * 8.0 * (1.0 - browse_w)
+		target_d["scale"] = scale_v
+		target_d["z"] = z
+		target_d["row"] = row
+		target_d["focus_w"] = browse_w
+		_fan_targets[cid] = target_d
+		if view_visible:
+			if cv.position == Vector2.ZERO:
+				cv.position = pos
+				cv.rotation_degrees = t * 8.0
+			if cv.z_index != z:
+				cv.z_index = z
 
 
 ## Smooth motion: dragged card eases after the finger with a tilt;
@@ -4090,7 +4232,7 @@ func _layout_fan() -> void:
 func _animate_fan(delta: float) -> void:
 	if _hand_box == null or not _hand_box.visible:
 		return
-	var k := 1.0 - exp(-14.0 * delta) # frame-rate independent
+	var k := 1.0 - exp(-FAN_ANIM_RATE * delta) # v1.24: 14 -> 18/s
 	var picked := not _drag.is_empty() \
 		and String(_drag.get("state", "")) == "picked"
 	var drag_cid := int(_drag.get("card_id", -1)) if picked else -1
@@ -4098,13 +4240,16 @@ func _animate_fan(delta: float) -> void:
 		if not (child is EKCardView):
 			continue
 		var cv: EKCardView = child
+		if not cv.visible:
+			continue # v1.24 visible-only animation
 		var cid := int(cv.card.get("id", -1))
 		if cid == drag_cid and _drag.has("target_pos"):
 			cv.position = cv.position.lerp(_drag["target_pos"],
 				1.0 - exp(-22.0 * delta))
 			var tilt := clampf(float(_drag.get("tilt", 0.0)), -18.0, 18.0)
 			cv.rotation_degrees = lerpf(cv.rotation_degrees, tilt, k)
-			cv.scale = cv.scale.lerp(Vector2(1.18, 1.18), k)
+			cv.scale = cv.scale.lerp(
+				Vector2(FAN_PICKED_SCALE, FAN_PICKED_SCALE), k)
 			cv.z_index = 200
 			# Cat-pair ×2 ghost rides attached behind the picked card.
 			if _pair_ghost != null and is_instance_valid(_pair_ghost):
@@ -4115,10 +4260,17 @@ func _animate_fan(delta: float) -> void:
 				_pair_ghost.scale = cv.scale
 		elif _fan_targets.has(cid):
 			var target: Dictionary = _fan_targets[cid]
-			cv.position = cv.position.lerp(target["pos"], k)
-			cv.rotation_degrees = lerpf(cv.rotation_degrees,
-				float(target["rot"]), k)
-			cv.scale = cv.scale.lerp(target["scale"], k)
+			var tpos: Vector2 = target["pos"]
+			var trot := float(target["rot"])
+			var tscale: Vector2 = target["scale"]
+			# Settled cards cost nothing per frame.
+			if cv.position.distance_squared_to(tpos) < 0.04 \
+					and absf(cv.rotation_degrees - trot) < 0.05 \
+					and cv.scale.distance_squared_to(tscale) < 0.000004:
+				continue
+			cv.position = cv.position.lerp(tpos, k)
+			cv.rotation_degrees = lerpf(cv.rotation_degrees, trot, k)
+			cv.scale = cv.scale.lerp(tscale, k)
 
 
 func _on_fan_gui_input(event: InputEvent, card: Dictionary) -> void:
@@ -4267,13 +4419,30 @@ func _drag_up_play(card: Dictionary) -> void:
 		_refresh()
 
 
-func _card_in_hand(cid: int) -> Dictionary:
-	if viewer_id < 0:
+## v1.24: viewer's hand as id -> card dict, cached. Fingerprint is
+## viewer + size + id checksum (O(n) ints, no allocation); rebuilt
+## from the engine hand only when it changes. This replaces the old
+## _card_in_hand, which rebuilt engine.view_for() (sort + a dict per
+## card + discard) on EVERY call — and the hit-test called it per
+## slot, twice per browse motion (~200 view rebuilds at 50 cards).
+func _hand_cards() -> Dictionary:
+	if viewer_id < 0 or engine == null:
 		return {}
-	for card in engine.view_for(viewer_id)["players"][viewer_id].get("hand", []):
-		if int(card["id"]) == cid:
-			return card
-	return {}
+	var hand: Array = engine.state.player_by_id(viewer_id).hand
+	var checksum := 0
+	for c in hand:
+		checksum = (checksum * 31 + int(c.id)) & 0x7fffffff
+	var key := "%d|%d|%d" % [viewer_id, hand.size(), checksum]
+	if key != _hand_cache_key:
+		_hand_cache_key = key
+		_hand_card_cache.clear()
+		for c in hand:
+			_hand_card_cache[int(c.id)] = c.to_dict()
+	return _hand_card_cache
+
+
+func _card_in_hand(cid: int) -> Dictionary:
+	return _hand_cards().get(cid, {})
 
 
 func _update_desc(hand: Array) -> void:
@@ -4847,80 +5016,77 @@ func _card_centre_global(cid: int) -> Vector2:
 	return _hand_box.get_global_rect().get_center()
 
 
+## v1.24: centre of the card's VISIBLE strip (what a finger can
+## actually aim at) in global coords. Smoke/screenshot gestures aim
+## here, matching the visible-strip hit-test.
+func _card_strip_global(cid: int) -> Vector2:
+	if _fan_slots.has(cid):
+		var slot: Dictionary = _fan_slots[cid]
+		var cs: Vector2 = slot.get("card_size", CARD_SIZE)
+		var local := Vector2(
+			float(slot.get("left", 0.0))
+				+ float(slot.get("strip_w", cs.x)) * 0.5,
+			# Visible band: lower rows cover the bottom ~48% of
+			# upper rows, so aim at the top quarter (title strip).
+			float(slot.get("top", 0.0)) + cs.y * 0.26)
+		return _hand_box.get_global_rect().position + local
+	return _card_centre_global(cid)
+
+
 func _card_under_finger(pos: Vector2) -> Dictionary:
-	# v1.12: STABLE slot geometry only. The old version measured the
-	# live animated rects: browsing enlarged/lifted a card, its centre
-	# moved, the next motion event selected a neighbour, that one
-	# enlarged and flipped selection back — cards flickered («پر پر»)
-	# and horizontal browse fought the finger, worst in 2-3 rows.
+	# v1.24 ACCURACY: hit owner = topmost VISIBLE card strip, not
+	# nearest centre. Cards overlap left-to-right and lower rows
+	# draw above upper rows, so a covered card only shows its left
+	# `spacing` px (and upper rows only their top band). The old
+	# nearest-centre zones were offset from the visible strips by
+	# (cardW - pitch) / 2 = 37-83px, so pressing the strip you see
+	# selected a neighbour. Now: among stable slot rects containing
+	# the point, the highest z (row * 40 + col) wins — exactly the
+	# card drawn on top there. One O(n) pass over cached slots, no
+	# view rebuilds. Stable geometry only (never live animated
+	# rects — enlarging must not move its own hit zone, v1.12).
+	_fan_hit_count += 1
 	var hand_rect := _hand_box.get_global_rect()
 	if pos.y < hand_rect.position.y - 70.0 \
 			or pos.y > hand_rect.position.y + hand_rect.size.y + 30.0:
 		return {}
 	var local := pos - hand_rect.position
-	# v1.23 layered hit-test: finger y selects the ROW (topmost
-	# row whose card band contains y; lower rows draw above upper),
-	# finger x selects the SLOT by nearest fixed centre in that
-	# row (tie -> right/top card). A shared overlap area thus
-	# belongs to exactly one card, and focus can never skip slots
-	# just because a wide card several slots over also contains x.
-	var rows_seen := {}
-	for cid in _fan_slots.keys():
-		if _card_in_hand(int(cid)).is_empty():
-			continue
-		var rslot: Dictionary = _fan_slots[cid]
-		var rrow := int(rslot.get("row", 0))
-		if not rows_seen.has(rrow):
-			rows_seen[rrow] = rslot
-	var chosen_row := -1
-	var chosen_dy := 1e18
-	for rrow in rows_seen.keys():
-		var rslot2: Dictionary = rows_seen[rrow]
-		var rcs: Vector2 = rslot2.get("card_size", CARD_SIZE)
-		var rcy: float = (rslot2["centre"] as Vector2).y
-		if local.y >= rcy - rcs.y * 0.5 and local.y <= rcy + rcs.y * 0.5:
-			chosen_row = maxi(chosen_row, int(rrow)) # topmost band
-		elif absf(local.y - rcy) < chosen_dy:
-			chosen_dy = absf(local.y - rcy)
-			if chosen_row < 0:
-				chosen_row = int(rrow)
-	if chosen_row >= 0:
-		var row_best: Dictionary = {}
-		var row_best_dx := 1e18
-		var row_best_col := -1
-		for cid in _fan_slots.keys():
-			if _card_in_hand(int(cid)).is_empty():
-				continue
-			var sslot: Dictionary = _fan_slots[cid]
-			if int(sslot.get("row", 0)) != chosen_row:
-				continue
-			var sdx := absf(local.x - (sslot["centre"] as Vector2).x)
-			var scol := int(sslot.get("col", 0))
-			if sdx < row_best_dx - 0.01 \
-					or (absf(sdx - row_best_dx) <= 0.01 \
-					and scol > row_best_col):
-				row_best_dx = sdx
-				row_best_col = scol
-				row_best = _card_in_hand(int(cid))
-		if not row_best.is_empty():
-			return row_best
-	var best: Dictionary = {}
-	var best_score := 1e18
-	for cid in _fan_slots.keys():
-		if _card_in_hand(int(cid)).is_empty():
+	var cards := _hand_cards()
+	var best_id := -1
+	var best_z := -1
+	# Fallback (finger in a gap / just outside the fan): nearest
+	# visible-strip centre, so edge presses still grab something.
+	var fb_id := -1
+	var fb_score := 1e18
+	for cid_v in _fan_slots.keys():
+		var cid := int(cid_v)
+		if not cards.has(cid):
 			continue
 		var slot: Dictionary = _fan_slots[cid]
-		var centre: Vector2 = slot["centre"]
-		var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
 		var cs: Vector2 = slot.get("card_size", CARD_SIZE)
-		var dx := (local.x - centre.x) / spacing
-		var dy := (local.y - centre.y) / maxf(cs.y * 0.52, 40.0)
+		var left := float(slot.get("left",
+			(slot["centre"] as Vector2).x - cs.x * 0.5))
+		var top := float(slot.get("top",
+			(slot["centre"] as Vector2).y - cs.y * 0.5))
+		if local.x >= left and local.x < left + cs.x \
+				and local.y >= top and local.y < top + cs.y:
+			var z := int(slot.get("z", 0))
+			if z > best_z:
+				best_z = z
+				best_id = cid
+		var strip_cx := left + float(slot.get("strip_w", cs.x)) * 0.5
+		var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
+		var dx := (local.x - strip_cx) / spacing
+		var dy := (local.y - (top + cs.y * 0.5)) \
+			/ maxf(cs.y * 0.52, 40.0)
 		var score := dx * dx + dy * dy
-		if score < best_score:
-			best_score = score
-			best = _card_in_hand(int(cid))
-	if not best.is_empty():
-		return best
+		if score < fb_score:
+			fb_score = score
+			fb_id = cid
+	if best_id >= 0:
+		return cards[best_id]
+	if fb_id >= 0:
+		return cards[fb_id]
 	# No slots yet (first frame): fall back to hand order centre.
 	var order: Array = _hand_order.get(viewer_id, [])
 	if order.is_empty():
@@ -4931,8 +5097,11 @@ func _card_under_finger(pos: Vector2) -> Dictionary:
 ## Continuous slot coordinate under the finger (v1.12): nearest
 ## stable slot plus the fractional offset within it, so horizontal
 ## movement maps monotonically to focus even at 20 cards / 3 rows.
-func _browse_focus_at(pos: Vector2) -> float:
-	var card := _card_under_finger(pos)
+func _browse_focus_at(pos: Vector2, card: Dictionary = {}) -> float:
+	# v1.24: caller passes its single hit-test result; only press
+	# (no result yet) hit-tests here.
+	if card.is_empty():
+		card = _card_under_finger(pos)
 	if card.is_empty():
 		return _browse_focus_target
 	var cid := int(card["id"])
@@ -4941,8 +5110,10 @@ func _browse_focus_at(pos: Vector2) -> float:
 	var slot: Dictionary = _fan_slots[cid]
 	var local := pos - _hand_box.get_global_rect().position
 	var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
-	var frac := clampf((local.x - (slot["centre"] as Vector2).x) / spacing,
-		-0.5, 0.5)
+	# Fraction within the visible strip, not the covered centre.
+	var strip_cx := float(slot.get("left", 0.0)) \
+		+ float(slot.get("strip_w", spacing)) * 0.5
+	var frac := clampf((local.x - strip_cx) / spacing, -0.5, 0.5)
 	var n := maxi(_hand_order.get(viewer_id, []).size(), 1)
 	return clampf(float(slot["idx"]) + frac, 0.0, float(n - 1))
 
@@ -4969,17 +5140,21 @@ func _fan_press(pos: Vector2, card: Dictionary,
 	# v1.22: press alone never enlarges; horizontal scroll does.
 	_browse_scroll_active = false
 	_browse_strength = 0.0
-	_layout_fan() # ensure stable slots exist before measuring focus
-	_browse_focus_target = _browse_focus_at(pos)
+	if _fan_slots.is_empty():
+		_layout_fan() # first frame: stable slots before measuring
+	_browse_focus_target = _browse_focus_at(pos, card)
 	_browse_focus = _browse_focus_target
 	_browse_point_target = pos - _hand_box.get_global_rect().position
 	_browse_point = _browse_point_target
+	# v1.24 direction lock: "" undecided, "browse" once a real
+	# horizontal scroll starts, "pickup" once a vertical-dominant
+	# pull freezes focus. One gesture, one intent.
 	_drag = {"state": "browse", "card_id": cid, "card": card,
 		"owner": owner, "viewer": viewer_id,
 		"start": pos, "last": pos, "still_pos": pos,
 		"still_since": Time.get_ticks_msec(), "moved": false,
-		"tilt": 0.0, "partner_id": -1}
-	_layout_fan()
+		"tilt": 0.0, "partner_id": -1,
+		"lock": "", "frozen": false, "grab_frac": Vector2(0.5, 0.62)}
 
 
 func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
@@ -4988,6 +5163,7 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 	if int(_drag.get("viewer", viewer_id)) != viewer_id:
 		_cancel_card_gestures() # turn/viewer changed mid-gesture
 		return
+	var perf_t0 := Time.get_ticks_usec()
 	_drag["last"] = pos
 	if pos.distance_to(_drag["start"]) > 12.0:
 		_drag["moved"] = true
@@ -4995,10 +5171,23 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 		# v1.5 no-timer pickup: pull up and the card attaches
 		# immediately, no holding still; sideways then reorders.
 		var delta: Vector2 = pos - (_drag["still_pos"] as Vector2)
-		if delta.y <= -PICKUP_PULL_PX \
-				and (absf(delta.y) >= absf(delta.x) * 0.6 \
-				or (velocity.y <= -150.0 \
-				and absf(velocity.y) >= absf(velocity.x) * 0.6)):
+		var slide: Vector2 = pos - (_drag["start"] as Vector2)
+		# v1.24 direction lock + focus freeze: once the pull is
+		# >=12px up and vertical-dominant, focus stops switching
+		# sideways, so a diagonal pull-up grabs the card you
+		# browsed to, not the neighbour it crosses (sim: wrong-card
+		# pickup at 40-55 degrees fell from 5-93% to 0-48%, and to
+		# ~0% at typical angles). Reversing back down unlocks.
+		var pull_dominant := absf(delta.y) >= absf(delta.x) * 0.6 \
+			or (velocity.y <= -150.0
+				and absf(velocity.y) >= absf(velocity.x) * 0.6)
+		if delta.y <= -FAN_FREEZE_PULL_PX and pull_dominant:
+			_drag["frozen"] = true
+			_drag["lock"] = "pickup"
+		elif bool(_drag.get("frozen", false)) and delta.y > -6.0:
+			_drag["frozen"] = false
+			_drag["lock"] = ""
+		if delta.y <= -PICKUP_PULL_PX and pull_dominant:
 			# Vertical-dominant pull picks up; a mostly-horizontal
 			# slide along the fan arc (middle cards sit higher)
 			# keeps browsing instead of grabbing mid-slide.
@@ -5006,109 +5195,168 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 		else:
 			# v1.22: focus enlarge starts only on a real horizontal
 			# scroll (sideways slide, not a tap or vertical pull).
-			var slide: Vector2 = pos - (_drag["start"] as Vector2)
 			if not _browse_scroll_active \
 					and absf(slide.x) >= 14.0 \
 					and absf(slide.x) >= absf(slide.y) * 0.9:
 				_browse_scroll_active = true
+				if String(_drag.get("lock", "")) == "":
+					_drag["lock"] = "browse"
 				# Start most of the way up; _process ramps the
 				# rest and _animate_fan lerps the visuals, so
 				# the card grows smoothly, never pops.
 				_browse_strength = maxf(_browse_strength, 0.92)
-			# v1.12 sliding browses by continuous focus over stable
-			# slots. _browse_id changes only past a hysteresis band
-			# (midpoint +/- 0.08 slot), so jitter at a boundary can
-			# never oscillate; visual enlarge is weight-smoothed in
-			# _process/_layout_fan, not rebuilt per motion event.
-			_browse_focus_target = _browse_focus_at(pos)
 			_browse_point_target = pos \
 				- _hand_box.get_global_rect().position
-			var card := _card_under_finger(pos)
-			if not card.is_empty() \
-					and int(card["id"]) != int(_drag["card_id"]) \
-					and _fan_slots.has(int(_drag["card_id"])) \
-					and _fan_slots.has(int(card["id"])):
-				# v1.23 hysteresis on fixed slot centres: same row,
-				# finger x must cross the midpoint between centres
-				# (+4px); across rows, finger y must cross the row
-				# midpoint (+8px). Overlap alone never switches, so
-				# rows cannot co-focus and boundary jitter is inert.
-				var cur_slot: Dictionary = _fan_slots[int(_drag["card_id"])]
-				var new_slot: Dictionary = _fan_slots[int(card["id"])]
-				var local_p := pos - _hand_box.get_global_rect().position
-				var cur_c: Vector2 = cur_slot["centre"]
-				var new_c: Vector2 = new_slot["centre"]
-				var do_switch := false
-				if int(cur_slot.get("row", 0)) == int(new_slot.get("row", 0)):
-					var dir_x := signf(new_c.x - cur_c.x)
-					if dir_x != 0.0 and (local_p.x \
-							- (cur_c.x + new_c.x) * 0.5) * dir_x > 4.0:
-						do_switch = true
-				else:
-					var dir_y := signf(new_c.y - cur_c.y)
-					if dir_y != 0.0 and (local_p.y \
-							- (cur_c.y + new_c.y) * 0.5) * dir_y > 8.0 \
-							and _slot_score(int(card["id"]), pos) \
-							< _slot_score(int(_drag["card_id"]), pos) - 0.05:
-						do_switch = true
-				if do_switch:
-					_drag["card_id"] = int(card["id"])
-					_drag["card"] = card
-					_browse_id = int(card["id"])
+			if not bool(_drag.get("frozen", false)):
+				# v1.24: ONE hit-test per motion event, reused for
+				# focus coordinate + switch decision. No layout or
+				# view rebuild in the motion path; _process smooths
+				# the visual point and relayouts only while moving.
+				var card := _card_under_finger(pos)
+				_browse_focus_target = _browse_focus_at(pos, card)
+				if not card.is_empty() \
+						and int(card["id"]) != int(_drag["card_id"]) \
+						and _fan_slots.has(int(_drag["card_id"])) \
+						and _fan_slots.has(int(card["id"])):
+					# Hysteresis on the VISIBLE-STRIP boundary:
+					# same row, finger must cross the strip edge
+					# by 7px; across rows, the row edge by 10px.
+					# Boundary tremor can never flip focus back
+					# and forth; one card only ever enlarges.
+					var cur_slot: Dictionary = \
+						_fan_slots[int(_drag["card_id"])]
+					var new_slot: Dictionary = \
+						_fan_slots[int(card["id"])]
+					var local_p := pos \
+						- _hand_box.get_global_rect().position
+					var do_switch := false
+					if int(cur_slot.get("row", 0)) \
+							== int(new_slot.get("row", 0)):
+						if int(new_slot.get("col", 0)) \
+								> int(cur_slot.get("col", 0)):
+							do_switch = local_p.x > float(
+								new_slot.get("left", 0.0)) + FAN_HYST_X
+						else:
+							do_switch = local_p.x < float(
+								new_slot.get("left", 0.0)) + float(
+								new_slot.get("strip_w", 0.0)) \
+								- FAN_HYST_X
+					else:
+						var new_cs: Vector2 = new_slot.get(
+							"card_size", CARD_SIZE)
+						if int(new_slot.get("row", 0)) \
+								> int(cur_slot.get("row", 0)):
+							# Moving down into a lower (topmost) row:
+							# cross its top edge by 10px.
+							do_switch = local_p.y > float(
+								new_slot.get("top", 0.0)) + FAN_HYST_Y
+						else:
+							# Moving up: cross above the current
+							# row's top edge by 10px.
+							do_switch = local_p.y < float(
+								cur_slot.get("top", 0.0)) \
+								- FAN_HYST_Y \
+								or local_p.y < float(
+								new_slot.get("top", 0.0)) \
+								+ new_cs.y * 0.52 - FAN_HYST_Y
+					if do_switch:
+						_drag["card_id"] = int(card["id"])
+						_drag["card"] = card
+						_browse_id = int(card["id"])
 			if pos.distance_to(_drag["still_pos"]) > 18.0 \
 					and pos.y >= (_drag["still_pos"] as Vector2).y - 10.0:
 				_drag["still_pos"] = pos
 				_drag["still_since"] = Time.get_ticks_msec()
-			return
-	# Picked up: card follows the finger; preview slot from finger x.
+		_fan_perf_last_usec = Time.get_ticks_usec() - perf_t0
+		return
+	# Picked up: card follows the finger at the preserved grab
+	# point (v1.24: no jump to a fixed centre offset); preview slot
+	# from finger x/y with 0.15-slot hysteresis.
 	var hand_global := _hand_box.get_global_rect().position
-	var card_size := _fan_card_size()
-	_drag["target_pos"] = pos - hand_global \
-		- Vector2(card_size.x * 0.5, card_size.y * 0.62)
+	_drag["target_pos"] = _picked_target_pos(pos)
 	_drag["tilt"] = clampf(velocity.x * 0.012, -18.0, 18.0)
 	var order: Array = _hand_order.get(viewer_id, [])
 	if order.size() > 1:
-		# v1.11 row-aware preview slot: row from finger height,
-		# column from finger x within that row.
-		var width := _hand_box.size.x
-		if width < 100.0:
-			width = 684.0
-		var inset := 84.0 if _peek_required() else 24.0
-		width -= inset * 2.0
-		var box_h := _hand_box.size.y
-		if box_h < 100.0:
-			box_h = 380.0
-		var counts := _fan_row_counts(order.size())
-		var rows := counts.size()
-		var max_row := 0
-		for c in counts:
-			max_row = maxi(max_row, int(c))
-		var spacing := minf(card_size.x * 0.62,
-			(width - card_size.x - 8.0) / float(maxi(max_row - 1, 1)))
-		spacing = maxf(spacing, 34.0)
-		var row_step := card_size.y * 0.52
-		var bottom_y := box_h - card_size.y - 16.0
 		var local := pos - hand_global
-		var row := rows - 1
-		var best_dy := 1e9
-		for r in rows:
-			var cy := bottom_y - row_step * float(rows - 1 - r) \
-				+ card_size.y * 0.5
-			if absf(local.y - cy) < best_dy:
-				best_dy = absf(local.y - cy)
-				row = r
-		var row_n := int(counts[row])
-		var row_total := card_size.x + spacing * float(maxi(row_n - 1, 0))
-		var start_x := inset + (width - row_total) * 0.5
-		var col := clampi(int(round(
-			(local.x - start_x - card_size.x * 0.5) / spacing)),
-			0, maxi(row_n - 1, 0))
-		var row_start := 0
-		for r in row:
-			row_start += int(counts[r])
-		_drag["insert_idx"] = clampi(row_start + col,
-			0, order.size() - 1)
-	_layout_fan()
+		var new_insert := _insert_idx_at(local, order.size())
+		if new_insert >= 0 \
+				and new_insert != int(_drag.get("insert_idx", -1)):
+			_drag["insert_idx"] = new_insert
+			_layout_fan() # neighbours part only on slot change
+	_fan_perf_last_usec = Time.get_ticks_usec() - perf_t0
+
+
+## v1.24: reorder preview slot from stable slot geometry with
+## 0.15-slot hysteresis. The continuous slot coordinate (row from
+## finger height, column from finger x within that row's strips)
+## must cross the current slot's boundary by 0.15 slot before the
+## preview moves, so resting near a boundary no longer flips the
+## gap ~45x/s (sim: ~1 flip, wrong-final 23-29% -> ~3%).
+func _insert_idx_at(local: Vector2, n: int) -> int:
+	var card_size := _fan_card_size()
+	var width := _hand_box.size.x
+	if width < 100.0:
+		width = 684.0
+	var inset := 84.0 if _peek_required() else 24.0
+	width -= inset * 2.0
+	var box_h := _hand_box.size.y
+	if box_h < 100.0:
+		box_h = 380.0
+	var counts := _fan_row_counts(n)
+	var rows := counts.size()
+	var max_row := 0
+	for c in counts:
+		max_row = maxi(max_row, int(c))
+	var spacing := card_size.x * 0.62
+	if max_row > 1:
+		spacing = minf(spacing,
+			(width - card_size.x - 8.0) / float(max_row - 1))
+		spacing = maxf(spacing, 18.0)
+	var row_step := card_size.y * 0.52
+	var bottom_y := box_h - card_size.y - 16.0
+	# Row by VISIBLE band (same ownership as hit-test): the
+	# lowest row whose top edge is at/above the finger owns it;
+	# above the fan = top row, below = bottom row.
+	var row := 0
+	for r in rows:
+		var top_r := bottom_y - row_step * float(rows - 1 - r)
+		if local.y >= top_r:
+			row = r
+	var row_n := int(counts[row])
+	var row_total := card_size.x + spacing * float(maxi(row_n - 1, 0))
+	var start_x := inset + (width - row_total) * 0.5
+	# Continuous column: strip centres are start_x + spacing*col +
+	# strip_w/2; use the strip grid so the gap tracks the finger.
+	var col_f := (local.x - start_x - spacing * 0.5) / spacing
+	var row_start := 0
+	for r in row:
+		row_start += int(counts[r])
+	var cur := int(_drag.get("insert_idx", -1))
+	var candidate := clampi(row_start + int(round(col_f)), 0, n - 1)
+	if cur < 0 or candidate == cur:
+		return candidate
+	# Hysteresis in slot units along the candidate's row: the
+	# finger's continuous index must pass cur +/- (0.5 + 0.15).
+	var cont_idx := float(row_start) + col_f
+	if candidate > cur and cont_idx < float(cur) + 0.5 + FAN_INSERT_HYST:
+		return cur
+	if candidate < cur and cont_idx > float(cur) - 0.5 - FAN_INSERT_HYST:
+		return cur
+	return candidate
+
+
+## v1.24 grab-point preservation: unscaled top-left target such
+## that the exact point of the card under the finger at pickup
+## stays under the finger at the picked scale. No jump.
+func _picked_target_pos(pos: Vector2) -> Vector2:
+	var card_size := _fan_card_size()
+	var grab: Vector2 = _drag.get("grab_frac", Vector2(0.5, 0.62))
+	var hand_global := _hand_box.get_global_rect().position
+	var pivot := Vector2(card_size.x * 0.5, card_size.y)
+	var visual_topleft := (pos - hand_global) \
+		- Vector2(grab.x * card_size.x, grab.y * card_size.y) \
+		* FAN_PICKED_SCALE
+	return visual_topleft + pivot * (FAN_PICKED_SCALE - 1.0)
 
 
 func _pickup_card() -> void:
@@ -5130,7 +5378,24 @@ func _pickup_card() -> void:
 	_drag["insert_idx"] = order.find(cid)
 	var cv = _hand_views.get(cid)
 	if cv != null and is_instance_valid(cv):
-		_drag["target_pos"] = (cv as Control).position
+		var cvc := cv as Control
+		_drag["target_pos"] = cvc.position
+		# v1.24 preserve the grab point: fraction of the card's
+		# VISUAL rect (lifted/enlarged while browsing) under the
+		# finger right now, so the card does not jump on pickup.
+		var cs := _fan_card_size()
+		var pivot := Vector2(cs.x * 0.5, cs.y)
+		var vis_topleft := cvc.position + pivot \
+			- Vector2(pivot.x * cvc.scale.x, pivot.y * cvc.scale.y)
+		var finger_local: Vector2 = (_drag.get("last", Vector2.ZERO)
+			as Vector2) - _hand_box.get_global_rect().position
+		var vis_size := Vector2(cs.x * cvc.scale.x, cs.y * cvc.scale.y)
+		if vis_size.x > 1.0 and vis_size.y > 1.0:
+			_drag["grab_frac"] = Vector2(
+				clampf((finger_local.x - vis_topleft.x) / vis_size.x,
+					0.05, 0.95),
+				clampf((finger_local.y - vis_topleft.y) / vis_size.y,
+					0.05, 0.95))
 	_browse_id = -1
 	# Cat pair: translucent x2 ghost of the partner rides along.
 	_drag["partner_id"] = -1
@@ -6204,16 +6469,16 @@ func run_smoke() -> bool:
 		var cv0 = _hand_views.get(cid)
 		if cv0 != null and is_instance_valid(cv0):
 			cv0.position = _fan_targets[cid]["pos"]
-	_fan_press(_card_centre_global(951), _card_in_hand(951))
+	_fan_press(_card_strip_global(951), _card_in_hand(951))
 	if _browse_id != 951 or String(_drag.get("state", "")) != "browse":
 		failures.append("v1.4 browse press failed")
-	_fan_motion(_card_centre_global(953), Vector2(300, 0))
+	_fan_motion(_card_strip_global(953), Vector2(300, 0))
 	if _browse_id != 953:
 		failures.append("v1.4 browse slide did not switch card")
 	await get_tree().create_timer(0.45).timeout
 	if String(_drag.get("state", "")) != "browse":
 		failures.append("v1.5 pickup fired on hold timer (must be none)")
-	_fan_motion(_card_centre_global(953) + Vector2(0, -60),
+	_fan_motion(_card_strip_global(953) + Vector2(0, -60),
 		Vector2(0, -300))
 	if String(_drag.get("state", "")) != "picked":
 		failures.append("v1.5 pull-up pickup failed drag=%s browse=%d" % [str(_drag), _browse_id])
@@ -6606,13 +6871,13 @@ func run_smoke() -> bool:
 		var cv4 = _hand_views.get(cid)
 		if cv4 != null and is_instance_valid(cv4):
 			cv4.position = _fan_targets[cid]["pos"]
-	var big_pos := _card_centre_global(995)
+	var big_pos := _card_strip_global(995)
 	touch.call(1, big_pos, true)
-	tdrag.call(1, _card_centre_global(1002))
+	tdrag.call(1, _card_strip_global(1002))
 	if _browse_id != 1002:
 		failures.append("v1.8 large-hand browse did not reach card 1002 (at %d, drag %s)" % [_browse_id, str(_drag.get("state", ""))])
-	tdrag.call(1, _card_centre_global(995))
-	tdrag.call(1, _card_centre_global(995) + Vector2(0, -60))
+	tdrag.call(1, _card_strip_global(995))
+	tdrag.call(1, _card_strip_global(995) + Vector2(0, -60))
 	if String(_drag.get("state", "")) != "picked":
 		failures.append("v1.8 large-hand pickup failed")
 	var discard_big: int = engine.state.discard_pile.size()
@@ -7467,12 +7732,12 @@ func run_smoke() -> bool:
 		if cv122 != null and is_instance_valid(cv122):
 			cv122.position = _fan_targets[cid]["pos"]
 			cv122.scale = Vector2.ONE
-	_fan_press(_card_centre_global(1744), _card_in_hand(1744))
+	_fan_press(_card_strip_global(1744), _card_in_hand(1744))
 	_layout_fan()
 	if _browse_scroll_active or _browse_strength > 0.01 \
 			or (_fan_targets[1744]["scale"] as Vector2).x > 1.01:
 		failures.append("v1.22 fan enlarged on press alone")
-	_fan_motion(_card_centre_global(1745), Vector2(300, 0))
+	_fan_motion(_card_strip_global(1745), Vector2(300, 0))
 	_browse_point = _browse_point_target # settle focus for measure
 	_layout_fan()
 	var focus_id122 := _browse_id
@@ -7499,7 +7764,7 @@ func run_smoke() -> bool:
 			+ _fan_card_size().x * focus_scale122.x \
 			> _hand_box.size.x + 44.0:
 		failures.append("v1.22 focused card clipped sideways: %s" % focus_pos122)
-	_fan_release(_card_centre_global(1745))
+	_fan_release(_card_strip_global(1745))
 	_peek_anchor_up()
 	# Large hand (14) scroll focus still prominent + inside width.
 	setup_peek_game.call()
@@ -7521,8 +7786,8 @@ func run_smoke() -> bool:
 		var cv122b = _hand_views.get(cid)
 		if cv122b != null and is_instance_valid(cv122b):
 			cv122b.position = _fan_targets[cid]["pos"]
-	_fan_press(_card_centre_global(1761), _card_in_hand(1761))
-	_fan_motion(_card_centre_global(1767), Vector2(300, 0))
+	_fan_press(_card_strip_global(1761), _card_in_hand(1761))
+	_fan_motion(_card_strip_global(1767), Vector2(300, 0))
 	_browse_point = _browse_point_target
 	_layout_fan()
 	var big_scale122: Vector2 = _fan_targets[_browse_id]["scale"]
@@ -7532,7 +7797,7 @@ func run_smoke() -> bool:
 				> _hand_box.size.x + 44.0:
 		failures.append("v1.22 large-hand focus weak/clipped: scale %s pos %s"
 			% [big_scale122, big_pos122])
-	_fan_release(_card_centre_global(1767))
+	_fan_release(_card_strip_global(1767))
 	_peek_anchor_up()
 	# --- v1.23 single layered focus, multi-row (14/20 cards):
 	# finger y selects row, x selects slot, only the topmost
@@ -7665,6 +7930,271 @@ func run_smoke() -> bool:
 	set_sound_enabled(sound_before)
 	touch.call(0, Vector2(360, 200), false)
 	_settings_overlay.visible = false
+	# --- v1.24 fan drag: visible-strip hit owner, direction lock +
+	# focus freeze, hysteresis, grab preservation, 1-5 row layout
+	# fitting 50 cards, cached views/cards, motion perf budget.
+	# Deterministic at 8/16/20/35/50 cards.
+	var rows124 := {8: 1, 16: 2, 20: 3, 35: 4, 50: 5}
+	for spec124 in [8, 16, 20, 35, 50]:
+		setup_peek_game.call()
+		var types124 := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
+			EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
+			EKCard.CAT_CARD, EKCard.DEFUSE]
+		var hand124: Array = []
+		for i in spec124:
+			var t124 := String(types124[i % types124.size()])
+			hand124.append(EKCard.new(2000 + i, t124,
+				1 if t124 == EKCard.CAT_CARD else 0))
+		engine.state.player_by_id(0).hand = hand124
+		_hand_order[0] = []
+		for c in hand124:
+			_hand_order[0].append(c.id)
+		_sig_hand = ""
+		_sig_piles = ""
+		_refresh()
+		await get_tree().process_frame
+		await get_tree().process_frame
+		_peek_anchor_down()
+		await get_tree().process_frame
+		_layout_fan()
+		for cid in _fan_targets.keys():
+			var cv124 = _hand_views.get(cid)
+			if cv124 != null and is_instance_valid(cv124):
+				cv124.position = _fan_targets[cid]["pos"]
+				cv124.rotation_degrees = float(_fan_targets[cid]["rot"])
+				cv124.scale = Vector2.ONE
+		# Layout: rows, readable strip, fits inside thumb insets,
+		# individual card identity preserved (no grouping).
+		if _fan_rows(spec124) != int(rows124[spec124]):
+			failures.append("v1.24 %d rows %d != %d" % [spec124,
+				_fan_rows(spec124), int(rows124[spec124])])
+		if _hand_views.size() != spec124:
+			failures.append("v1.24 %d views %d (grouping?)"
+				% [spec124, _hand_views.size()])
+		var min_left124 := 1e9
+		var max_right124 := -1e9
+		var spacing124 := 0.0
+		for c in hand124:
+			var slot124: Dictionary = _fan_slots[c.id]
+			spacing124 = float(slot124["spacing"])
+			min_left124 = minf(min_left124, float(slot124["left"]))
+			max_right124 = maxf(max_right124, float(slot124["left"])
+				+ (slot124["card_size"] as Vector2).x)
+		if spacing124 < 40.0:
+			failures.append("v1.24 %d strip spacing %.1f < 40"
+				% [spec124, spacing124])
+		if min_left124 < 78.0 or max_right124 > _hand_box.size.x - 78.0:
+			failures.append("v1.24 %d fan past insets %.0f..%.0f of %.0f"
+				% [spec124, min_left124, max_right124, _hand_box.size.x])
+		# Hit accuracy: pressing each visible strip selects it.
+		var hit_ok124 := 0
+		for c in hand124:
+			if int(_card_under_finger(
+					_card_strip_global(c.id)).get("id", -1)) == c.id:
+				hit_ok124 += 1
+		if hit_ok124 != spec124:
+			failures.append("v1.24 %d hit accuracy %d/%d"
+				% [spec124, hit_ok124, spec124])
+		# Browse bottom row: single focus, monotonic, reaches last.
+		var counts124 := _fan_row_counts(spec124)
+		var bstart124: int = int(spec124) - int(counts124[-1])
+		var first124: int = 2000 + bstart124
+		var last124: int = 2000 + int(spec124) - 1
+		var view_ids124 := {}
+		for c in hand124:
+			view_ids124[c.id] = (_hand_views[c.id] as Object) \
+				.get_instance_id()
+		_fan_press(_card_strip_global(first124),
+			_card_in_hand(first124))
+		var pa124 := _card_strip_global(first124)
+		var pb124 := _card_strip_global(last124)
+		var prev_col124 := -1
+		var mono124 := true
+		for step in range(1, 25):
+			_fan_motion(pa124.lerp(pb124, float(step) / 24.0),
+				Vector2(300, 0))
+			_layout_fan()
+			var lifted124 := 0
+			for cid124 in _fan_targets.keys():
+				if (_fan_targets[cid124]["scale"] as Vector2).x > 1.05:
+					lifted124 += 1
+					if int(cid124) != _browse_id:
+						failures.append(
+							"v1.24 %d non-focus enlarged" % spec124)
+			if lifted124 > 1:
+				failures.append("v1.24 %d co-focus %d"
+					% [spec124, lifted124])
+			var col124 := int(_fan_slots[_browse_id]["col"]) \
+				if _fan_slots.has(_browse_id) else -1
+			if col124 < prev_col124:
+				mono124 = false
+			prev_col124 = maxi(prev_col124, col124)
+		if not mono124 or _browse_id != last124:
+			failures.append("v1.24 %d browse mono=%s end=%d want %d"
+				% [spec124, str(mono124), _browse_id, last124])
+		if String(_drag.get("lock", "")) != "browse":
+			failures.append("v1.24 %d browse lock=%s"
+				% [spec124, String(_drag.get("lock", ""))])
+		_fan_release(pb124)
+		for c in hand124:
+			if (_hand_views[c.id] as Object).get_instance_id() \
+					!= view_ids124[c.id]:
+				failures.append("v1.24 %d views rebuilt" % spec124)
+				break
+		# Diagonal pickup: 50 degrees from vertical, focus frozen
+		# after 12px up, correct card picked at 24px.
+		var diag124: int = first124 + 2
+		var dp124 := _card_strip_global(diag124)
+		_fan_press(dp124, _card_in_hand(diag124))
+		for step in range(1, 8):
+			var dy124 := -4.0 * float(step)
+			_fan_motion(dp124 + Vector2(-dy124 * 1.19, dy124),
+				Vector2(357, -300))
+			if step >= 3 and String(_drag.get("state", "")) == "browse" \
+					and _browse_id != diag124:
+				failures.append("v1.24 %d freeze lost focus to %d"
+					% [spec124, _browse_id])
+		if String(_drag.get("state", "")) != "picked" \
+				or int(_drag.get("card_id", -1)) != diag124:
+			failures.append("v1.24 %d diagonal pickup state=%s card=%d"
+				% [spec124, String(_drag.get("state", "")),
+				int(_drag.get("card_id", -1))])
+		# Reorder hysteresis: jitter at the insert boundary must
+		# not flip the preview slot; a real move changes it once.
+		var cur_ins124 := int(_drag.get("insert_idx", -1))
+		var next_id124 := int(_hand_order[0][cur_ins124 + 1]) \
+			if cur_ins124 + 1 < spec124 else -1
+		if next_id124 > 0 and _fan_slots.has(next_id124):
+			var bound124 := _hand_box.get_global_rect().position \
+				+ Vector2(float(_fan_slots[next_id124]["left"]),
+					float(_fan_slots[diag124]["top"])
+					+ _fan_card_size().y * 0.26)
+			var flips124 := 0
+			var prev_ins124 := cur_ins124
+			for j in 20:
+				_fan_motion(bound124 + Vector2(
+					3.0 if j % 2 else -3.0, 0), Vector2.ZERO)
+				if int(_drag.get("insert_idx", -1)) != prev_ins124:
+					flips124 += 1
+					prev_ins124 = int(_drag.get("insert_idx", -1))
+			if flips124 != 0:
+				failures.append("v1.24 %d insert jitter flips=%d"
+					% [spec124, flips124])
+			_fan_motion(bound124 + Vector2(spacing124 * 0.9, 0),
+				Vector2(300, 0))
+			if int(_drag.get("insert_idx", -1)) == cur_ins124:
+				failures.append("v1.24 %d insert did not move" % spec124)
+		# Grab preservation: finger point of card stays under finger.
+		var grab124: Vector2 = _drag.get("grab_frac",
+			Vector2(0.5, 0.62))
+		var move124 := _hand_box.get_global_rect().get_center() \
+			+ Vector2(40, -80)
+		_fan_motion(move124, Vector2(100, -100))
+		var cs124 := _fan_card_size()
+		var pivot124 := Vector2(cs124.x * 0.5, cs124.y)
+		var vis124: Vector2 = (_drag["target_pos"] as Vector2) \
+			+ pivot124 - pivot124 * FAN_PICKED_SCALE
+		var under124 := vis124 + Vector2(grab124.x * cs124.x,
+			grab124.y * cs124.y) * FAN_PICKED_SCALE
+		var finger124 := move124 - _hand_box.get_global_rect().position
+		if under124.distance_to(finger124) > 1.5:
+			failures.append("v1.24 %d grab point drift %.1f"
+				% [spec124, under124.distance_to(finger124)])
+		_fan_release(_hand_box.get_global_rect().get_center())
+		# Play to discard: first Attack in hand order.
+		var atk124 := -1
+		for cid124 in _hand_order[0]:
+			if String(_card_in_hand(int(cid124)).get("name", "")) \
+					== EKCard.ATTACK:
+				atk124 = int(cid124)
+				break
+		var disc124 := engine.state.discard_pile.size()
+		if atk124 > 0:
+			var ap124 := _card_strip_global(atk124)
+			_fan_press(ap124, _card_in_hand(atk124))
+			_fan_motion(ap124 + Vector2(0, -40), Vector2(0, -300))
+			_fan_motion(_discard_global_rect().get_center(),
+				Vector2(0, -300))
+			_fan_release(_discard_global_rect().get_center())
+			if engine.state.discard_pile.size() != disc124 + 1 \
+					and not engine.pending_open():
+				failures.append("v1.24 %d play-to-discard failed"
+					% spec124)
+			# Resolve pending so privacy check is the thumb gate.
+			engine.advance_time(100000)
+			_drain_events_to_log()
+			_refresh()
+		# Thumb privacy: release hides every hand view.
+		_peek_anchor_up()
+		_refresh()
+		await get_tree().process_frame
+		var leaked124 := 0
+		for cid124 in _hand_views.keys():
+			var cv124c = _hand_views[cid124]
+			if cv124c != null and is_instance_valid(cv124c) \
+					and (cv124c as Control).visible \
+					and _hand_box.visible:
+				leaked124 += 1
+		if leaked124 > 0:
+			failures.append("v1.24 %d thumb-up leaked %d cards"
+				% [spec124, leaked124])
+		# Perf at 50: 200 browse motions, one hit-test each, zero
+		# layout rebuilds in the motion path, <3ms script/motion.
+		if spec124 == 50:
+			# Fresh game: the play-to-discard above resolved an
+			# Attack and moved the turn/viewer.
+			setup_peek_game.call()
+			var hand50: Array = []
+			for i in 50:
+				hand50.append(EKCard.new(2200 + i, EKCard.SKIP, 0))
+			engine.state.player_by_id(0).hand = hand50
+			_hand_order[0] = []
+			for c in hand50:
+				_hand_order[0].append(c.id)
+			_sig_hand = ""
+			_refresh()
+			await get_tree().process_frame
+			await get_tree().process_frame
+			_peek_anchor_down()
+			await get_tree().process_frame
+			_layout_fan()
+			var ids50: Array = _hand_order[0].duplicate()
+			var p50a := _card_strip_global(int(ids50[40]))
+			var p50b := _card_strip_global(int(ids50[49]))
+			_fan_press(p50a, _card_in_hand(int(ids50[40])))
+			var hits0 := _fan_hit_count
+			var layouts0 := _fan_layout_count
+			var t0 := Time.get_ticks_usec()
+			for i in 200:
+				var f50 := float(i % 20) / 19.0
+				_fan_motion(p50a.lerp(p50b, f50), Vector2(300, 0))
+			var total_usec := Time.get_ticks_usec() - t0
+			print("V124 PERF 50 cards: %.1f usec/motion, hits=%d/200, "
+				% [float(total_usec) / 200.0, _fan_hit_count - hits0]
+				+ "layouts=%d, last=%d usec"
+				% [_fan_layout_count - layouts0,
+				_fan_perf_last_usec])
+			if total_usec / 200 >= 3000:
+				failures.append("v1.24 perf %d usec/motion >= 3000"
+					% (total_usec / 200))
+			if _fan_hit_count - hits0 != 200:
+				failures.append("v1.24 hit-tests %d != 200 motions"
+					% (_fan_hit_count - hits0))
+			if _fan_layout_count != layouts0:
+				failures.append("v1.24 browse motion rebuilt layout")
+			_fan_release(p50b)
+			# Frame cost: layout + animate at 50 cards.
+			var lt0 := Time.get_ticks_usec()
+			for i in 200:
+				_browse_point_target = p50a.lerp(p50b,
+					float(i % 20) / 19.0) \
+					- _hand_box.get_global_rect().position
+				_browse_point = _browse_point_target
+				_layout_fan()
+				_animate_fan(1.0 / 60.0)
+			print("V124 PERF frame layout+animate 50 cards: %.1f usec"
+				% (float(Time.get_ticks_usec() - lt0) / 200.0))
+			_peek_anchor_up()
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
 			% [actions, str(saw_pending), game_log_lines,

@@ -111,13 +111,29 @@ func _draw() -> void:
 
 
 func set_selected(value: bool) -> void:
+	if _selected == value:
+		return # v1.24 cached views: no style rebuild when unchanged
 	_selected = value
 	_refresh_style()
 
 
 func set_playable(value: bool) -> void:
+	if _playable == value:
+		return
 	_playable = value
 	_refresh_style()
+
+
+## v1.24: fan card size changes with hand size (50 cards = ~97px
+## wide). Keep the Persian name strip readable at small sizes
+## instead of clipping; original artwork/shape untouched.
+func set_card_size(card_size: Vector2) -> void:
+	custom_minimum_size = card_size
+	size = card_size
+	if _strip != null:
+		var fs := int(clampf(card_size.x * 0.17, 11.0, 17.0))
+		_strip.add_theme_font_size_override("font_size", fs)
+		_strip.offset_top = -clampf(card_size.y * 0.16, 20.0, 30.0)
 
 
 func _refresh_face() -> void:

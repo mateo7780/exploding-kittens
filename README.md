@@ -441,3 +441,49 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   `publish/ExplodingCats-1.23.apk` (30,567,964 bytes), sha256
   33ee7330755fd8c50bacdceebfc8bab4e3eb66738b6131e1d36cee46e46571e1.
   On-phone test pending Hosein's report.
+
+## v1.24 fan drag performance / accuracy / gesture + 50-card layout
+- Performance: viewer's hand cached as id->card map (fingerprint
+  rebuilt only on change); `_card_in_hand` no longer rebuilds
+  `engine.view_for()` per call. One hit-test per browse motion
+  (reused for focus + switch), zero view/layout rebuild in the
+  motion path (neighbours re-part only when the insert slot
+  changes), slot/target dicts reused in place, visible-only view
+  writes/animation, settled cards skipped, card-view style cache.
+  Measured headless at 50 cards: ~82us script per browse motion,
+  ~224us layout+animate per frame (budget 3ms).
+- Accuracy: hit owner = topmost VISIBLE card strip (highest-z
+  stable slot rect containing the finger), not nearest centre —
+  pressing the strip you see now selects that card. The enlarged
+  focus card is centred on its visible strip so it stays under
+  the finger; parting distance is measured in slot units.
+- Gesture: direction lock browse vs pickup; focus freezes once a
+  vertical-dominant pull is 12px up (diagonal pull-up grabs the
+  browsed card, not the neighbour); pickup threshold 30 -> 24px
+  (dominance 0.6 kept); browse hysteresis 7px x / 10px y on the
+  strip boundary; reorder insert hysteresis 0.15 slot (row by
+  visible band); animation rate 14 -> 18/s; grab point preserved
+  on pickup so the card does not jump.
+- Layout: 1-5 rows (<=8/16/27/40/50+), card-height floor
+  168 -> 100, no 34px spacing floor: a 50-card hand fits inside
+  the thumb insets with ~44-46px visible strips (was 87px
+  overflow per side). Focus scale from an absolute ~315px visual
+  height target for 4-5 row hands. No same-type grouping: every
+  card keeps its individual identity/playability (grouping was
+  not needed once 5 rows fit). Name strip font shrinks with card
+  size. Original card images/shape, dark-wood design, table mode,
+  thumb privacy, public target windows, gauge+dynamite, gold
+  halo, ten avatars, sound off by default: unchanged. No rule
+  changes.
+- Tests: core 444, AI 881, table 60, UI smoke PASS incl. v1.24
+  deterministic 8/16/20/35/50-card checks (hit accuracy 100% on
+  visible strips, browse single-focus monotonic, diagonal pickup
+  correct card, reorder boundary jitter 0 flips, play to discard,
+  thumb-up privacy, perf counters). Screenshots screenshots/v124/
+  menu/table/fan8/fan20/fan50 normal + tall 720x1600 judged
+  (5-row 50-card fan fits, focus readable, no clipping; emoji
+  tofu in Xvfb only).
+- Android v1.24 (code 25), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.24.apk` (30,580,252 bytes), sha256
+  7691ec2a0dbcdad2b795d6688d41bf3bf00bfdf4cb05d6f46981345b0f060d72.
+  On-phone test pending Hosein's report.
