@@ -152,11 +152,17 @@ func top_card_id() -> int:
 ## One shadow, proportional to height: bigger/softer/darker as
 ## the stack rises. Exposed for tests.
 func shadow_grow_px() -> float:
-	return (3.0 + height_px() * 0.45) * _scale()
+	return float(EKShadow.params(shadow_elevation())["grow"]) * _scale()
 
 
 func shadow_alpha() -> float:
-	return clampf(0.20 + height_px() * 0.006, 0.20, 0.36)
+	return float(EKShadow.params(shadow_elevation())["alpha"])
+
+
+## v1.30 Phase 2B: pile shadow elevation derives from the
+## honest Phase 2A stack height through the shared model.
+func shadow_elevation() -> float:
+	return EKShadow.elevation_for_height(height_px())
 
 
 ## Deterministic settle for a real previous discard card:
@@ -225,15 +231,11 @@ func _draw() -> void:
 		return
 	var top := _top_rect()
 	var h := height_px()
-	# The single contact shadow, under the base footprint.
-	var grow := shadow_grow_px()
-	var shadow := StyleBoxFlat.new()
-	shadow.bg_color = Color(0, 0, 0, shadow_alpha())
-	shadow.set_corner_radius_all(int(16.0 * s))
-	draw_style_box(shadow, Rect2(
-		base.position + Vector2(-grow * 0.5 + h * 0.12,
-			5.0 * s + h * 0.18),
-		base.size + Vector2(grow, grow * 0.55)))
+	# v1.30: the single contact shadow, shared EKShadow model,
+	# lower-right of the base, growing with real stack height.
+	EKShadow.draw_contact(self, Rect2(
+		base.position + Vector2(0, 4.0 * s), base.size),
+		16.0 * s, shadow_elevation())
 	if h > 0.4:
 		_draw_stock_faces(top, base, h, s)
 	# Real previous discard cards, oldest first, compact around

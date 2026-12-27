@@ -37,7 +37,7 @@ func _draw() -> void:
 		for i in 4:
 			draw_circle(c, r + 12.0 - float(i) * 3.0,
 				Color(1, 0.76, 0.16, (0.10 + float(i) * 0.09) * alpha))
-	draw_circle(c + Vector2(0, 4), r, Color(0, 0, 0, 0.28 * alpha))
+	draw_circle(c + Vector2(2.5, 5), r, Color(0.05, 0.03, 0.015, 0.30 * alpha)) # v1.30 EKShadow light
 	var bg: Color = [Color(0.45, 0.26, 0.12), Color(0.10, 0.32, 0.20), Color(0.13, 0.20, 0.30), Color(0.32, 0.22, 0.14), Color(0.28, 0.18, 0.34), Color(0.16, 0.14, 0.18), Color(0.12, 0.24, 0.34), Color(0.36, 0.24, 0.10), Color(0.14, 0.16, 0.20), Color(0.22, 0.16, 0.38)][character % AVATAR_COUNT]
 	bg.a = alpha
 	draw_circle(c, r, bg)

@@ -1194,9 +1194,8 @@ func _big_button(text: String, color := C_RED) -> Button:
 		sb.border_width_bottom = 3 if state == "pressed" else 6
 		sb.border_color = Color(0.85, 0.68, 0.38, 0.98) \
 			if state != "pressed" else Color(0.55, 0.42, 0.22, 0.98)
-		sb.shadow_color = Color(0, 0, 0, 0.50)
-		sb.shadow_size = 5 if state == "pressed" else 11
-		sb.shadow_offset = Vector2(0, 2 if state == "pressed" else 5)
+		# v1.30 unified light: raised button, pressed sinks.
+		EKShadow.apply(sb, 0.12 if state == "pressed" else 0.42, 1.25)
 		sb.content_margin_top = 10
 		sb.content_margin_bottom = 10
 		b.add_theme_stylebox_override(state, sb)
@@ -1218,9 +1217,7 @@ func _panel_style(color: Color) -> StyleBoxFlat:
 	sb.border_width_top = 2
 	sb.border_width_bottom = 4
 	sb.border_color = Color(0.80, 0.64, 0.34, 0.85)
-	sb.shadow_color = Color(0, 0, 0, 0.55)
-	sb.shadow_size = 14
-	sb.shadow_offset = Vector2(0, 6)
+	EKShadow.apply(sb, 0.75, 1.3) # v1.30 unified light
 	sb.set_content_margin_all(18)
 	return sb
 
@@ -1239,9 +1236,7 @@ func _nameplate(label: Label) -> PanelContainer:
 	sb.border_width_top = 2
 	sb.border_width_bottom = 4
 	sb.border_color = Color(0.82, 0.66, 0.36, 0.95)
-	sb.shadow_color = Color(0, 0, 0, 0.50)
-	sb.shadow_size = 8
-	sb.shadow_offset = Vector2(0, 4)
+	EKShadow.apply(sb, 0.30, 1.2) # v1.30 unified light
 	sb.content_margin_left = 16
 	sb.content_margin_right = 16
 	sb.content_margin_top = 2
@@ -1499,8 +1494,7 @@ func _make_overlay() -> Control:
 	var psb := _panel_style(C_SURFACE)
 	psb.set_border_width_all(1)
 	psb.border_color = Color(C_GOLD, 0.45)
-	psb.shadow_color = Color(0, 0, 0, 0.6)
-	psb.shadow_size = 16
+	EKShadow.apply(psb, 0.9, 1.35) # v1.30 unified light
 	panel.add_theme_stylebox_override("panel", psb)
 	center.add_child(panel)
 	var margin := MarginContainer.new()
@@ -2263,9 +2257,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	rsb.border_width_top = 2
 	rsb.border_width_bottom = 4
 	rsb.border_color = Color(0.85, 0.68, 0.38, 0.95)
-	rsb.shadow_color = Color(0, 0, 0, 0.45)
-	rsb.shadow_size = 7
-	rsb.shadow_offset = Vector2(0, 3)
+	EKShadow.apply(rsb, 0.28, 1.15) # v1.30 unified light
 	rsb.content_margin_left = 18
 	rsb.content_margin_right = 18
 	rsb.content_margin_top = 2
@@ -4109,9 +4101,7 @@ func _refresh_players(view: Dictionary) -> void:
 			rsb.border_width_top = 2
 			rsb.border_width_bottom = 4
 			rsb.border_color = Color(0.85, 0.68, 0.38, 0.95)
-			rsb.shadow_color = Color(0, 0, 0, 0.45)
-			rsb.shadow_size = 7
-			rsb.shadow_offset = Vector2(0, 3)
+			EKShadow.apply(rsb, 0.28, 1.15) # v1.30 unified light
 			rsb.content_margin_left = 14
 			rsb.content_margin_right = 14
 			ribbon.add_theme_stylebox_override("panel", rsb)
@@ -4688,6 +4678,7 @@ func _layout_fan() -> void:
 		target_d["z"] = z
 		target_d["row"] = row
 		target_d["focus_w"] = browse_w
+		target_d["elev"] = clampf(browse_w * 0.55 + (0.45 if selected or partner else 0.0), 0.0, 1.0) # v1.30
 		_fan_targets[cid] = target_d
 		if view_visible:
 			if cv.position == Vector2.ZERO:
@@ -4721,6 +4712,7 @@ func _animate_fan(delta: float) -> void:
 			cv.scale = cv.scale.lerp(
 				Vector2(FAN_PICKED_SCALE, FAN_PICKED_SCALE), k)
 			cv.z_index = 200
+			cv.set_elevation(0.9) # v1.30 dragged: lifted shadow
 			# Cat-pair ×2 ghost rides attached behind the picked card.
 			if _pair_ghost != null and is_instance_valid(_pair_ghost):
 				var hand_global := _hand_box.get_global_rect().position
@@ -4733,6 +4725,7 @@ func _animate_fan(delta: float) -> void:
 			var tpos: Vector2 = target["pos"]
 			var trot := float(target["rot"])
 			var tscale: Vector2 = target["scale"]
+			cv.set_elevation(float(target.get("elev", 0.0))) # v1.30 quantised, cheap
 			# Settled cards cost nothing per frame.
 			if cv.position.distance_squared_to(tpos) < 0.04 \
 					and absf(cv.rotation_degrees - trot) < 0.05 \
@@ -5893,6 +5886,7 @@ func _show_pair_ghost(partner: Dictionary) -> void:
 	_pair_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pair_ghost.modulate = Color(1, 1, 1, 0.55)
 	_pair_ghost.z_index = 190
+	_pair_ghost.set_elevation(0.75) # v1.30
 	_pair_ghost.z_as_relative = false
 	_pair_ghost.pivot_offset = Vector2(_fan_card_size().x * 0.5,
 		_fan_card_size().y)
@@ -6067,6 +6061,7 @@ func _deck_press(pos: Vector2, owner := MOUSE_OWNER) -> void:
 	var rect := _deck_global_rect()
 	_clear_pull_card()
 	_pull_card = EKCardView.new({}, true, rect.size)
+	_pull_card.set_elevation(0.7) # v1.30 pulled card lifted
 	_pull_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pull_card.z_index = 210
 	_pull_card.z_as_relative = false
@@ -6180,6 +6175,7 @@ func _animate_drawn_flip(card: Dictionary) -> void:
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 1100 # above overlays: drawer must see the insert
+	view.set_elevation(0.85) # v1.30 flight shadow
 	view.z_as_relative = false
 	view.size = rect.size
 	view.position = start
@@ -6248,6 +6244,7 @@ func _animate_bot_draw(pid: int) -> void:
 	var view := EKCardView.new({}, true, rect.size)
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 215
+	view.set_elevation(0.8) # v1.30 flight shadow
 	view.z_as_relative = false
 	view.position = start
 	view.pivot_offset = rect.size * 0.5
@@ -6299,6 +6296,7 @@ func _animate_card_transfer(from_pid: int, to_pid: int) -> void:
 	var view := EKCardView.new({}, true, size) # face-down, always
 	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	view.z_index = 216
+	view.set_elevation(0.85) # v1.30 transfer flight shadow
 	view.z_as_relative = false
 	view.size = size # root Control: minimum size alone renders 0x0
 	view.position = start
@@ -9337,6 +9335,31 @@ func run_smoke() -> bool:
 				or probe129.pile_count != 2:
 			failures.append("v1.29 shadow not proportional")
 		probe129.free()
+	# v1.30 Phase 2B unified shadow: one upper-left light,
+	# monotonic elevation, card lift, pile integration.
+	var p_rest := EKShadow.params(0.0)
+	var p_lift := EKShadow.params(1.0)
+	if (p_rest["offset"] as Vector2).x <= 0.0 \
+			or (p_rest["offset"] as Vector2).y <= 0.0 \
+			or (p_lift["offset"] as Vector2).length() \
+				<= (p_rest["offset"] as Vector2).length() \
+			or int(p_lift["size"]) <= int(p_rest["size"]):
+		failures.append("v1.30 shadow model not unified/monotonic")
+	var cv130 := EKCardView.new({"id": 7, "name": "skip", "variant": 0},
+		false, Vector2(120, 168))
+	var sb_rest := cv130.get_theme_stylebox("normal") as StyleBoxFlat
+	var rest_off := sb_rest.shadow_offset
+	cv130.set_elevation(0.9)
+	var sb_lift := cv130.get_theme_stylebox("normal") as StyleBoxFlat
+	if sb_lift.shadow_offset.length() <= rest_off.length() \
+			or sb_lift.shadow_size <= sb_rest.shadow_size \
+			or sb_lift.shadow_offset.x <= 0.0:
+		failures.append("v1.30 card elevation shadow wrong")
+	cv130.set_selected(true)
+	var sb_sel := cv130.get_theme_stylebox("normal") as StyleBoxFlat
+	if sb_sel.shadow_color.g > 0.2:
+		failures.append("v1.30 selected gold glow shadow remains")
+	cv130.free()
 	# Table view: nameplate + physical Nope button present.
 	table_public = true
 	_table_panel.visible = true

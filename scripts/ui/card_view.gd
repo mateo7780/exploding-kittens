@@ -13,6 +13,9 @@ var face_down := false
 ## pile's single contact shadow is the only one.
 var _flat_shadow := false
 var _selected := false
+## v1.30 Phase 2B: elevation 0 resting .. 1 lifted, quantised
+## so dragging never rebuilds styleboxes per frame.
+var _elevation := 0.0
 var _playable := true
 var _tex_rect: TextureRect
 var _strip: Label
@@ -87,6 +90,20 @@ func set_selected(value: bool) -> void:
 	if _selected == value:
 		return # v1.24 cached views: no style rebuild when unchanged
 	_selected = value
+	_refresh_style()
+
+
+func elevation() -> float:
+	return _elevation
+
+
+## v1.30: focused/selected/dragged/flight cards lift through
+## the shared EKShadow model; quantised to 0.05 steps.
+func set_elevation(value: float) -> void:
+	var q := snappedf(clampf(value, 0.0, 1.0), 0.05)
+	if is_equal_approx(q, _elevation):
+		return
+	_elevation = q
 	_refresh_style()
 
 
@@ -167,15 +184,15 @@ func _refresh_style() -> void:
 		if _flat_shadow:
 			sb.shadow_size = 0
 		else:
-			sb.shadow_color = Color(0, 0, 0, 0.42)
-			sb.shadow_size = 9
-			sb.shadow_offset = Vector2(2, 5)
+			# v1.30 unified light: resting contact shadow,
+			# stronger/softer as the card lifts. Selected
+			# keeps its gold border; the old gold glow
+			# shadow is gone (excessive glow, wrong light).
+			var elev := maxf(_elevation, 0.45 if _selected else 0.0)
+			EKShadow.apply(sb, elev, 1.15 if _selected else 1.0)
 		if _selected:
 			sb.border_color = Color(1.0, 0.82, 0.25)
 			sb.set_border_width_all(5)
-			if not _flat_shadow:
-				sb.shadow_color = Color(1.0, 0.82, 0.25, 0.65)
-				sb.shadow_size = 14
 		elif _playable:
 			sb.border_color = Color(0.96, 0.92, 0.82, 0.9)
 			sb.border_width_left = 2

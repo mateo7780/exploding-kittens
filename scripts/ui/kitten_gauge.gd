@@ -159,8 +159,7 @@ func _draw() -> void:
 	# Dial integrated on top of the bundle.
 	# v1.22 layered shadow + bevelled brass rim (dark base ring,
 	# lit top arc, shaded bottom arc) so the dial sits proud.
-	draw_circle(dial_c + Vector2(4, 9), r + 8.0, Color(0, 0, 0, 0.30))
-	draw_circle(dial_c + Vector2(2, 6), r + 7.0, Color(0, 0, 0, 0.28))
+	draw_circle(dial_c + Vector2(3, 7), r + 8.0, Color(0.05, 0.03, 0.015, 0.26)) # v1.30 one shadow
 	draw_circle(dial_c, r + 6.0, Color(0.09, 0.06, 0.045))
 	draw_arc(dial_c, r + 4.0, PI * 0.95, PI * 1.95, 40,
 		Color(1.0, 0.88, 0.55, 0.55), 3.0, true)

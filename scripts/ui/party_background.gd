@@ -1,10 +1,15 @@
 class_name EKPartyBackground
 extends Control
-## v1.28 graphics polish: walnut planks with grain and knots, warm
-## top light, stitched leather rim with brass rivets, deep green
-## felt with fibre speckle and inner shadow, vignette. Mature and
-## physical (Hearthstone-style diegetic table), never childish.
-## Original procedural art only; deterministic (no per-frame cost).
+## v1.30 Phase 2B premium rounded-rectangle table (no oval):
+## dark muted emerald matte
+## leather playing surface (subtle low-noise grain, no felt
+## speckle, no plastic sheen, no visible repeat), dark walnut
+## frame with restrained grain, restrained brass accents.
+## One warm upper-left light (EKShadow): cast shadow falls
+## lower-right, light pool sits upper-left of centre, centre
+## stays calm so cards are focal. Playful identity kept via
+## the faint engraved cat. Procedural + deterministic, drawn
+## once per resize; no textures, no per-frame cost.
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -16,6 +21,32 @@ func _ellipse(c: Vector2, rx: float, ry: float) -> PackedVector2Array:
 		var a := TAU * float(i) / 96.0
 		pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
 	return pts
+
+## v1.30 premium rounded-rectangle table outline. Subtle
+## perspective: the top edge is a touch narrower than the
+## bottom (far edge), corners generous and matching across
+## frame / brass trim / leather layers.
+func _table_pts(c: Vector2, half: Vector2, radius: float,
+		top_scale := 0.965) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var corners := [
+		[Vector2(1, -1), -90.0], [Vector2(1, 1), 0.0],
+		[Vector2(-1, 1), 90.0], [Vector2(-1, -1), 180.0]]
+	for corner in corners:
+		var sign_v: Vector2 = corner[0]
+		var a0 := deg_to_rad(float(corner[1]))
+		var cc := c + Vector2(sign_v.x * (half.x - radius),
+			sign_v.y * (half.y - radius))
+		if sign_v.y < 0.0:
+			cc.x = c.x + (cc.x - c.x) * top_scale
+		for i in 13:
+			var a := a0 + (PI * 0.5) * float(i) / 12.0
+			var pt := cc + Vector2(cos(a), sin(a)) * radius
+			if sign_v.y < 0.0:
+				pt.x = c.x + (pt.x - c.x) * top_scale
+			pts.append(pt)
+	return pts
+
 
 func _hash(n: int) -> float:
 	# Deterministic 0..1 from an integer (stable felt/wood texture).
@@ -34,8 +65,8 @@ func _draw() -> void:
 	var row := 0
 	while y < h:
 		var tone := _hash(row * 7 + 1)
-		var base := Color(0.17, 0.095, 0.045).lerp(
-			Color(0.24, 0.14, 0.07), tone)
+		var base := Color(0.13, 0.075, 0.038).lerp(
+			Color(0.18, 0.105, 0.055), tone)
 		draw_rect(Rect2(0, y, w, plank_h), base)
 		# Warm light wash, brighter toward the top of each plank.
 		draw_rect(Rect2(0, y, w, plank_h * 0.35),
@@ -43,8 +74,8 @@ func _draw() -> void:
 		draw_rect(Rect2(0, y + plank_h * 0.8, w, plank_h * 0.2),
 			Color(0, 0, 0, 0.16))
 		# Grain: many wavy darker/lighter streaks.
-		for g in 9:
-			var gy := y + 8.0 + float(g) * (plank_h - 16.0) / 8.0 \
+		for g in 5: # v1.30 restrained walnut grain
+			var gy := y + 10.0 + float(g) * (plank_h - 20.0) / 4.0 \
 				+ (_hash(row * 31 + g) - 0.5) * 6.0
 			var pts := PackedVector2Array()
 			for i in 33:
@@ -53,8 +84,8 @@ func _draw() -> void:
 					+ float(row * 5 + g * 2)) * 3.5
 					+ sin(x * 0.045 + float(g)) * 1.2))
 			var dark := g % 3 != 0
-			draw_polyline(pts, Color(0.06, 0.03, 0.014, 0.34) if dark
-				else Color(0.42, 0.26, 0.13, 0.30),
+			draw_polyline(pts, Color(0.06, 0.03, 0.014, 0.20) if dark
+				else Color(0.38, 0.24, 0.12, 0.16),
 				1.6 if dark else 2.4, true)
 		# Occasional knot with growth rings.
 		if _hash(row * 13 + 4) > 0.45:
@@ -76,100 +107,112 @@ func _draw() -> void:
 			Color(0.03, 0.015, 0.006, 0.65), 2.5, true)
 		y += plank_h
 		row += 1
-	# --- table body ---
+	# --- premium rounded-rectangle table (v1.30, no oval) ---
+	# Portrait proportions, balanced central space; geometry is
+	# background only — seats/piles/hand positions unchanged.
 	var c := Vector2(w * 0.5, h * 0.47)
-	var rx := w * 0.545
-	var ry := h * 0.455
-	# Soft cast shadow on the floor (layered, offset down).
+	var half := Vector2(w * 0.485, h * 0.435)
+	var rad := minf(w, h) * 0.16 # generous corners
+	# Cast shadow on the floor, lower-right (EKShadow light).
 	for i in 5:
 		var t := float(i) / 4.0
-		draw_colored_polygon(_ellipse(c + Vector2(0, 14.0 + t * 16.0),
-			rx * (1.0 + t * 0.02), ry * (1.0 + t * 0.02)),
-			Color(0, 0, 0, 0.16 - t * 0.03))
-	# Walnut rim with vertical light gradient (lit top, dark base).
-	draw_colored_polygon(_ellipse(c, rx, ry), Color(0.20, 0.105, 0.05))
-	draw_colored_polygon(_ellipse(c + Vector2(0, -ry * 0.012),
-		rx * 0.985, ry * 0.99), Color(0.30, 0.17, 0.085))
-	draw_colored_polygon(_ellipse(c + Vector2(0, -ry * 0.02),
-		rx * 0.965, ry * 0.978), Color(0.36, 0.21, 0.105))
-	# Rim wood grain arcs following the oval.
-	for g in 5:
-		var gr := 0.975 - float(g) * 0.008
-		draw_polyline(_ellipse(c, rx * gr, ry * (gr + 0.004)),
-			Color(0.12, 0.06, 0.028, 0.35), 1.6, true)
-	# Leather band.
-	draw_colored_polygon(_ellipse(c, rx * 0.945, ry * 0.958),
-		Color(0.23, 0.115, 0.065))
-	draw_colored_polygon(_ellipse(c + Vector2(0, -ry * 0.008),
-		rx * 0.932, ry * 0.95), Color(0.29, 0.15, 0.085))
-	# Leather creases: short radial strokes.
-	for i in 90:
-		var a := TAU * float(i) / 90.0
-		var p1 := c + Vector2(cos(a) * rx * 0.918, sin(a) * ry * 0.936)
-		var p2 := c + Vector2(cos(a) * rx * 0.94, sin(a) * ry * 0.955)
-		draw_line(p1, p2, Color(0.10, 0.05, 0.025, 0.28), 1.4, true)
-	# Stitching: two dashed cream seams around the leather.
-	for seam in [0.905, 0.938]:
-		var dashes := 110
-		for i in dashes:
-			var a0 := TAU * float(i) / float(dashes)
-			var a1 := a0 + TAU / float(dashes) * 0.55
-			var p1 := c + Vector2(cos(a0) * rx * seam,
-				sin(a0) * ry * (seam + 0.016))
-			var p2 := c + Vector2(cos(a1) * rx * seam,
-				sin(a1) * ry * (seam + 0.016))
-			draw_line(p1 + Vector2(0, 1.2), p2 + Vector2(0, 1.2),
-				Color(0, 0, 0, 0.35), 2.6, true)
-			draw_line(p1, p2, Color(0.88, 0.76, 0.55, 0.55), 2.0, true)
-	# Brass rivets with highlight + shadow, evenly spaced.
-	for i in 36:
-		var a := TAU * float(i) / 36.0 + 0.04
-		var p := c + Vector2(cos(a) * rx * 0.922, sin(a) * ry * 0.942)
-		draw_circle(p + Vector2(1.2, 1.8), 5.2, Color(0, 0, 0, 0.45))
-		draw_circle(p, 5.0, Color(0.62, 0.47, 0.24))
-		draw_circle(p + Vector2(-1.4, -1.6), 2.6,
+		draw_colored_polygon(_table_pts(
+			c + Vector2(5.0 + t * 9.0, 12.0 + t * 15.0),
+			half * (1.0 + t * 0.012), rad),
+			Color(0.03, 0.02, 0.01, 0.15 - t * 0.026))
+	# Walnut frame: layered depth, lit upper-left, dark base.
+	draw_colored_polygon(_table_pts(c, half, rad),
+		Color(0.135, 0.076, 0.039))
+	draw_colored_polygon(_table_pts(c + Vector2(-2, -5),
+		half - Vector2(7, 7), rad - 6),
+		Color(0.205, 0.118, 0.061))
+	draw_colored_polygon(_table_pts(c + Vector2(-2, -7),
+		half - Vector2(15, 15), rad - 12),
+		Color(0.25, 0.146, 0.076))
+	# Restrained walnut grain following the frame.
+	for g in 3:
+		var inset := 10.0 + float(g) * 9.0
+		draw_polyline(_table_pts(c + Vector2(-1, -4),
+			half - Vector2(inset, inset), rad - inset * 0.7),
+			Color(0.10, 0.055, 0.026, 0.20), 1.3, true)
+	# Frame edge light (upper-left) + shade (lower-right).
+	draw_polyline(_table_pts(c, half - Vector2(2, 2), rad - 2),
+		Color(0.45, 0.30, 0.16, 0.35), 2.0, true)
+	# Inner walnut bevel stepping down to the leather.
+	var bev_half := half - Vector2(34, 34)
+	draw_colored_polygon(_table_pts(c + Vector2(0, -2), bev_half,
+		rad - 26), Color(0.185, 0.107, 0.056))
+	draw_colored_polygon(_table_pts(c + Vector2(-1, -4),
+		bev_half - Vector2(6, 6), rad - 30),
+		Color(0.225, 0.132, 0.070))
+	# Thin brass trim between frame and leather.
+	var trim_half := half - Vector2(46, 46)
+	draw_polyline(_table_pts(c, trim_half, rad - 36),
+		Color(0.70, 0.55, 0.29, 0.85), 2.2, true)
+	draw_polyline(_table_pts(c + Vector2(0, 2.5), trim_half,
+		rad - 36), Color(0.30, 0.21, 0.10, 0.55), 1.2, true)
+	# Restrained brass rivets along the frame corners/sides.
+	for i in 16:
+		var t := float(i) / 16.0
+		var per := _table_pts(c, half - Vector2(23, 23), rad - 18)
+		var p := per[int(t * float(per.size() - 1))]
+		draw_circle(p + Vector2(1.0, 1.6), 4.0, Color(0, 0, 0, 0.38))
+		draw_circle(p, 3.8, Color(0.58, 0.44, 0.23))
+		draw_circle(p + Vector2(-1.1, -1.3), 1.9,
 			Color(0.95, 0.80, 0.48))
-		draw_circle(p + Vector2(-2.0, -2.4), 1.1,
-			Color(1.0, 0.95, 0.78))
-	# Brass pinstripe between leather and felt.
-	draw_polyline(_ellipse(c, rx * 0.898, ry * 0.918),
-		Color(0.78, 0.62, 0.32, 0.95), 3.0, true)
-	draw_polyline(_ellipse(c, rx * 0.892, ry * 0.912),
-		Color(0.35, 0.25, 0.11, 0.8), 1.6, true)
-	# --- deep green felt ---
-	draw_colored_polygon(_ellipse(c, rx * 0.888, ry * 0.908),
-		Color(0.04, 0.21, 0.145))
-	# Warm pool of light from above (centre brighter).
-	for i in 26:
-		var t := float(i) / 25.0
-		draw_colored_polygon(_ellipse(c + Vector2(0, -ry * 0.05 * t),
-			rx * lerpf(0.88, 0.16, t), ry * lerpf(0.90, 0.18, t)),
-			Color(0.45, 0.80, 0.58, 0.014))
-	# Felt fibre speckle (deterministic, clipped by ellipse test).
-	for i in 900:
+	# --- dark muted emerald matte leather top ---
+	var top_half := half - Vector2(52, 52)
+	var top_rad := rad - 40
+	draw_colored_polygon(_table_pts(c, top_half, top_rad),
+		Color(0.035, 0.165, 0.115))
+	# Warm pool of light from the upper-left; centre calm.
+	for i in 22:
+		var t := float(i) / 21.0
+		draw_colored_polygon(_table_pts(
+			c + Vector2(-top_half.x * 0.20 * t, -top_half.y * 0.16 * t),
+			top_half * lerpf(0.99, 0.30, t),
+			maxf(top_rad * lerpf(1.0, 0.4, t), 18.0)),
+			Color(0.42, 0.72, 0.52, 0.011))
+	# Matte leather grain: short low-contrast creases, low
+	# noise, no repeat/speckle/sheen.
+	for i in 520:
 		var px := _hash(i * 3 + 11) * 2.0 - 1.0
 		var py := _hash(i * 5 + 23) * 2.0 - 1.0
-		if px * px + py * py > 0.96:
-			continue
-		var p := c + Vector2(px * rx * 0.875, py * ry * 0.895)
-		var light := _hash(i * 7 + 5) > 0.5
-		draw_circle(p, 1.15, Color(0.55, 0.85, 0.65, 0.10) if light
-			else Color(0.0, 0.05, 0.03, 0.16))
-	# Inner shadow where felt meets the rim (depth).
-	for i in 6:
-		var t := float(i) / 5.0
-		draw_polyline(_ellipse(c, rx * lerpf(0.888, 0.862, t),
-			ry * lerpf(0.908, 0.884, t)),
-			Color(0, 0, 0, 0.16 - t * 0.024), 4.0, true)
-	# Engraved cat emblem, faint in the felt.
-	var ec := c + Vector2(0, ry * 0.06)
-	var ink := Color(0.85, 0.70, 0.40, 0.12)
-	draw_arc(ec, rx * 0.30, 0, TAU, 64, ink, 3.0, true)
-	for s in [-1.0, 1.0]:
-		var ear := ec + Vector2(s * rx * 0.20, -ry * 0.13)
-		draw_polyline(PackedVector2Array([ear + Vector2(-rx * 0.09, ry * 0.05), ear + Vector2(s * rx * 0.02, -ry * 0.09), ear + Vector2(rx * 0.10, ry * 0.04)]), ink, 3.0, true)
-		draw_arc(ec + Vector2(s * rx * 0.11, -ry * 0.015), rx * 0.035, 0, TAU, 24, ink, 3.0, true)
-	draw_arc(ec + Vector2(0, ry * 0.055), rx * 0.07, 0.15 * PI, 0.85 * PI, 24, ink, 3.0, true)
+		var p := c + Vector2(px * top_half.x * 0.94,
+			py * top_half.y * 0.94)
+		var ang := _hash(i * 7 + 5) * TAU
+		var len := 5.0 + _hash(i * 11 + 7) * 9.0
+		var dir := Vector2(cos(ang), sin(ang))
+		var light := _hash(i * 13 + 3) > 0.5
+		draw_line(p - dir * len * 0.5, p + dir * len * 0.5,
+			Color(0.30, 0.55, 0.40, 0.05) if light
+			else Color(0.0, 0.045, 0.028, 0.09), 1.3, true)
+	# One subtle stitched seam inside the leather edge.
+	var seam_pts := _table_pts(c, top_half - Vector2(14, 14),
+		top_rad - 12)
+	for i in range(0, seam_pts.size() - 1, 2):
+		draw_line(seam_pts[i] + Vector2(0.8, 1.2),
+			seam_pts[i + 1] + Vector2(0.8, 1.2),
+			Color(0, 0, 0, 0.30), 2.2, true)
+		draw_line(seam_pts[i], seam_pts[i + 1],
+			Color(0.82, 0.70, 0.50, 0.34), 1.7, true)
+	# Inner shadow where leather meets frame, deeper lower-right.
+	for i in 5:
+		var t := float(i) / 4.0
+		draw_polyline(_table_pts(c + Vector2(2.0 + t * 2.0, 3.0 + t * 3.0),
+			top_half - Vector2(3.0 + t * 7.0, 3.0 + t * 7.0),
+			top_rad - 3.0 - t * 6.0),
+			Color(0, 0, 0, 0.14 - t * 0.022), 3.5, true)
+	# Engraved cat emblem, faint — playful identity, calm centre.
+	var ec := c + Vector2(0, top_half.y * 0.10)
+	var er := top_half.x * 0.42
+	var ink := Color(0.82, 0.68, 0.40, 0.08)
+	draw_arc(ec, er, 0, TAU, 64, ink, 3.0, true)
+	for sgn in [-1.0, 1.0]:
+		var ear := ec + Vector2(sgn * er * 0.62, -er * 0.72)
+		draw_polyline(PackedVector2Array([ear + Vector2(-er * 0.28, er * 0.28), ear + Vector2(sgn * er * 0.06, -er * 0.48), ear + Vector2(er * 0.30, er * 0.22)]), ink, 3.0, true)
+		draw_arc(ec + Vector2(sgn * er * 0.34, -er * 0.08), er * 0.11, 0, TAU, 24, ink, 3.0, true)
+	draw_arc(ec + Vector2(0, er * 0.28), er * 0.22, 0.15 * PI, 0.85 * PI, 24, ink, 3.0, true)
 	# --- vignette + top light falloff ---
 	for i in 14:
 		var t := float(i) / 13.0
