@@ -654,19 +654,21 @@ func _setup_screenshot_state(state_name: String) -> void:
 			], 20261226, PENDING_WINDOW_MS)
 			engine.state.play_order = [0, 1, 2, 3, 4]
 			engine.state.current_pos = 1
+			# Risk-state rigs (visual only): exact percents from
+			# kittens/draw pile — low 1/15=7%, medium 4/15=27%
+			# (Hosein's screenshot), high 3/6=50%.
+			var rig_kittens := 1
+			var rig_deck := 15
 			if state_name == "gaugehot":
-				var hot: Array = []
-				for i in 6:
-					hot.append(EKCard.new(970 + i,
-						EKCard.EXPLODING_KITTEN if i < 3 else EKCard.SKIP, 0))
-				engine.state.draw_pile = hot
+				rig_kittens = 3
+				rig_deck = 6
 			elif state_name == "gaugemid":
-				# ~27% like Hosein's screenshot: heat must show.
-				var mid: Array = []
-				for i in 15:
-					mid.append(EKCard.new(980 + i,
-						EKCard.EXPLODING_KITTEN if i < 4 else EKCard.SKIP, 0))
-				engine.state.draw_pile = mid
+				rig_kittens = 4
+			var rig: Array = []
+			for i in rig_deck:
+				rig.append(EKCard.new(970 + i,
+					EKCard.EXPLODING_KITTEN if i < rig_kittens else EKCard.SKIP, 0))
+			engine.state.draw_pile = rig
 			_sig_piles = ""
 			_sig_players = ""
 			_enter_private_view(1)
@@ -1954,9 +1956,9 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	root.add_child(discard)
 	# v1.20 unified gauge+dynamite above the gap, clear of both
 	# cards; dotted line (no arrowhead) down to the draw deck.
-	var gauge := EKKittenGauge.new(Vector2(168, 202))
+	var gauge := EKKittenGauge.new(Vector2(110, 272))
 	gauge.name = "gauge"
-	gauge.position = Vector2(fp.x + 9.0 - 84.0, -150)
+	gauge.position = Vector2(fp.x + 9.0 - 55.0, -192)
 	gauge.connector_to = Vector2(fp.x * 0.5 - gauge.position.x,
 		40.0 - gauge.position.y)
 	gauge.z_index = 5
@@ -3089,6 +3091,27 @@ func _fx_at(kind: String, pos := Vector2.INF) -> void:
 		at = get_viewport_rect().size * Vector2(0.5, 0.42)
 	_fx.burst(at, kind)
 
+## Visual only: mirror the defuse countdown onto the gauge's
+## separate plain-brass tick ring. Timing, percent and risk state
+## are untouched; the ring hides outside the defuse stage.
+func _sync_gauge_countdown() -> void:
+	var frac := -1.0
+	if engine != null and _defuse_phase in ["timing", "bot"] \
+			and engine.state.stage == EKGameState.STAGE_DEFUSE:
+		frac = clampf(_defuse_time_left / DEFUSE_TIMER_SEC, 0.0, 1.0)
+	var gauges: Array = []
+	if _pile_widgets.has("gauge"):
+		gauges.append(_pile_widgets["gauge"])
+	for root in [_seating_piles, _table_piles]:
+		if root != null and is_instance_valid(root):
+			var g = root.get_node_or_null("gauge")
+			if g != null:
+				gauges.append(g)
+	for g in gauges:
+		if g != null and is_instance_valid(g):
+			(g as EKKittenGauge).set_countdown_fraction(frac)
+
+
 func _kitten_chance() -> Dictionary:
 	if engine == null:
 		return {"kittens": 0, "deck": 0, "percent": 0}
@@ -3559,6 +3582,7 @@ func _process(delta: float) -> void:
 	_update_play_zone()
 	_update_peek_nodes()
 	_update_defuse_target()
+	_sync_gauge_countdown()
 	# v1.7 defuse countdown (human timing + bot reaction share it).
 	if _defuse_phase in ["timing", "bot"] and engine != null \
 			and not _game_paused() \
@@ -4272,8 +4296,8 @@ func _refresh_piles(view: Dictionary) -> void:
 		var gauge_holder := Control.new()
 		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 84)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var gauge := EKKittenGauge.new(Vector2(176, 214))
-		gauge.position = Vector2(PILE_SIZE.x - 79.0, -130)
+		var gauge := EKKittenGauge.new(Vector2(116, 258))
+		gauge.position = Vector2(PILE_SIZE.x - 51.0, -190)
 		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 118.0 - gauge.position.y)
 		gauge.show_caption = false # top ribbons sit right above
 		gauge.z_index = 5
@@ -8200,9 +8224,49 @@ func run_smoke() -> bool:
 	gauge_probe.set_percent(8, "٪۸")
 	var heat_low := gauge_probe.heat_level()
 	var sparks_low := gauge_probe.spark_count()
+	if gauge_probe.risk_state() != "low" \
+			or gauge_probe.vibration_amplitude() != 0.0 \
+			or gauge_probe.smoke_count() != 0:
+		failures.append("risk low state wrong at 8%")
 	gauge_probe.set_percent(65, "٪۶۵")
 	if gauge_probe.heat_level() <= heat_low or gauge_probe.spark_count() <= sparks_low:
 		failures.append("v1.20 dynamite does not get hotter/sparkier")
+	if gauge_probe.risk_state() != "high" or gauge_probe.smoke_count() <= 0 \
+			or gauge_probe.vibration_amplitude() <= 0.7:
+		failures.append("risk high state wrong at 65%")
+	# Exact threshold boundaries: 19 low, 20/49 medium, 50 high.
+	for spec_risk in [[19, "low"], [20, "medium"], [49, "medium"], [50, "high"]]:
+		gauge_probe.set_percent(int(spec_risk[0]), "")
+		if gauge_probe.risk_state() != String(spec_risk[1]):
+			failures.append("risk boundary wrong at %d%%" % int(spec_risk[0]))
+	gauge_probe.set_percent(35, "٪۳۵")
+	if gauge_probe.risk_state() != "medium" \
+			or gauge_probe.vibration_amplitude() <= 0.0 \
+			or gauge_probe.vibration_amplitude() >= 1.9 \
+			or gauge_probe.smoke_count() != 0:
+		failures.append("risk medium state wrong at 35%")
+	# Countdown ring is separate: setting it never moves percent.
+	gauge_probe.set_countdown_fraction(0.5)
+	if gauge_probe.percent != 35 or gauge_probe.countdown_fraction != 0.5:
+		failures.append("countdown ring leaked into percent")
+	gauge_probe.set_countdown_fraction(-1.0)
+	# Probability exactness: displayed percent is always
+	# round(100 * kittens in draw pile / draw pile size).
+	if engine != null:
+		var saved_draw: Array = engine.state.draw_pile.duplicate()
+		var rig_draw: Array = []
+		for i in 7:
+			rig_draw.append(EKCard.new(6100 + i,
+				EKCard.EXPLODING_KITTEN if i < 3 else EKCard.SKIP, 0))
+		engine.state.draw_pile = rig_draw
+		var chance_rig := _kitten_chance()
+		if int(chance_rig["kittens"]) != 3 or int(chance_rig["deck"]) != 7 \
+				or int(chance_rig["percent"]) != 43:
+			failures.append("kitten chance not exact 3/7: %s" % str(chance_rig))
+		engine.state.draw_pile = []
+		if int(_kitten_chance()["percent"]) != 0:
+			failures.append("kitten chance empty pile not 0")
+		engine.state.draw_pile = saved_draw
 	gauge_probe.queue_free()
 	_show_menu()
 	await get_tree().process_frame
@@ -8237,41 +8301,48 @@ func run_smoke() -> bool:
 		failures.append("phase3 duplicate top-header avatar present")
 	if not header_gold_name:
 		failures.append("phase3 current-player gold name missing")
-	# Phase 4 premium cards: all nine designs + back load, printed
-	# text data is English-only, cat variants carry distinct chips,
-	# and no Persian strip is drawn on any card face.
+	# Visual upgrade: emblem cards for all types, English-only
+	# printed text, five SEPARATE special-cat species artworks
+	# (no character chips; Fuse/Luna/Miso/Bramble/Zora are avatars
+	# only), card back preserved, no Persian on any card face.
 	for cname4 in ["exploding_kitten", "defuse", "attack", "skip",
 			"favor", "shuffle", "see_the_future", "cat_card", "nope"]:
 		if EKCardCatalog.texture_for({"name": cname4, "variant": 0}) == null:
-			failures.append("phase4 card texture missing " + cname4)
+			failures.append("card texture missing " + cname4)
 		var den4 := String(EKCardCatalog.info(cname4).get("desc_en", ""))
 		if den4 == "":
-			failures.append("phase4 desc_en missing " + cname4)
+			failures.append("desc_en missing " + cname4)
 		for ch4 in den4:
 			if ch4.unicode_at(0) >= 0x600 and ch4.unicode_at(0) <= 0x6FF:
-				failures.append("phase4 Persian in card text " + cname4)
+				failures.append("Persian in card text " + cname4)
 	if EKCardCatalog.back_texture() == null:
-		failures.append("phase4 card back missing")
-	var chips4 := {}
+		failures.append("card back missing")
+	var species4 := ["BEARD CAT", "CATTERMELON", "HAIRY POTATO CAT",
+		"RAINBOW-RALPHING CAT", "TACOCAT"]
+	var species_tex4 := {}
 	for v4 in 5:
-		var chip4 := EKCardCatalog.variant_en(
+		var en4 := EKCardCatalog.variant_en(
 			{"name": "cat_card", "variant": v4})
-		if chip4 == "" or chips4.has(chip4):
-			failures.append("phase4 cat variant chip not distinct %d" % v4)
-		chips4[chip4] = true
+		if en4 != species4[v4]:
+			failures.append("cat species name wrong %d: %s" % [v4, en4])
+		var tex4 := EKCardCatalog.texture_for(
+			{"name": "cat_card", "variant": v4})
+		if tex4 == null or species_tex4.has(tex4):
+			failures.append("cat species artwork not separate %d" % v4)
+		species_tex4[tex4] = true
+		if EKCardCatalog.fa_name({"name": "cat_card", "variant": v4}) \
+				in EKCharacters.NAMES_FA:
+			failures.append("avatar name leaked onto cat card %d" % v4)
 	var probe_card4 := EKCardView.new(
 		{"name": "cat_card", "variant": 2}, false, Vector2(208, 291))
 	add_child(probe_card4)
-	var chip_label4: Label = probe_card4.get("_chip")
-	if chip_label4 == null or not chip_label4.visible \
-			or chip_label4.text != "MISO":
-		failures.append("phase4 cat chip not shown on card")
+	if probe_card4.get("_chip") != null:
+		failures.append("character chip still drawn on cat card")
 	probe_card4.queue_free()
 	var probe_back4 := EKCardView.new({}, true, Vector2(214, 300))
 	add_child(probe_back4)
-	var back_chip4: Label = probe_back4.get("_chip")
-	if back_chip4 != null and back_chip4.visible:
-		failures.append("phase4 chip leaked onto card back")
+	if probe_back4.get("_chip") != null:
+		failures.append("chip leaked onto card back")
 	probe_back4.queue_free()
 	var game_gauge: EKKittenGauge = _pile_widgets.get("gauge")
 	if game_gauge == null or game_gauge.connector_to == Vector2.ZERO:
@@ -8283,12 +8354,12 @@ func run_smoke() -> bool:
 	gauge_probe = EKKittenGauge.new(Vector2(176, 214))
 	add_child(gauge_probe)
 	gauge_probe.set_percent(27, "٪۲۷")
-	if gauge_probe.heat_level() < 0.55 or gauge_probe.spark_count() < 12:
-		failures.append("v1.21 dynamite heat not visible at 27%: heat=%f sparks=%d"
+	if gauge_probe.risk_state() != "medium" or gauge_probe.spark_count() < 8:
+		failures.append("risk medium not visible at 27%: heat=%f sparks=%d"
 			% [gauge_probe.heat_level(), gauge_probe.spark_count()])
 	gauge_probe.set_percent(80, "٪۸۰")
-	if gauge_probe.heat_level() < 0.99:
-		failures.append("v1.21 dynamite not red-hot at 80%")
+	if gauge_probe.risk_state() != "high" or gauge_probe.heat_level() < 0.9:
+		failures.append("risk high not red-hot at 80%")
 	gauge_probe.queue_free()
 	start_game([
 		{"kind": "human", "difficulty": "", "name": "الف"},
@@ -8498,8 +8569,8 @@ func run_smoke() -> bool:
 	if gauge_probe.depth_layers < 4:
 		failures.append("v1.22 gauge depth layers missing")
 	gauge_probe.set_percent(27, "٪۲۷")
-	if gauge_probe.heat_level() < 0.55:
-		failures.append("v1.22 gauge heat behaviour changed")
+	if gauge_probe.risk_state() != "medium" or gauge_probe.heat_level() < 0.4:
+		failures.append("gauge risk behaviour changed at 27%")
 	gauge_probe.queue_free()
 	# Fan focus: press alone = no enlarge; horizontal scroll =
 	# focused card larger/higher, neighbours part, no clipping.

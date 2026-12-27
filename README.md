@@ -649,3 +649,48 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   b1e11c9c0f431253d813e43b9b6400dea1c57da743c8dab35a6c94ccb30b3680.
 - Snapshot note: card/character PNGs are binaries omitted from the
   UTF-8 GitHub snapshot; restore `assets/` locally to rebuild.
+
+## v1.33 — design-fidelity cards, species, dynamite gauge
+- Cards are the EXACT approved concept artwork, technically
+  cropped only: action cards from the card-identity-stronger
+  board, species from the special-cats board, dynamite/gauge
+  risk states from the probability-risk-states board (all
+  confirmed by Hosein). No redrawn/reinvented designs. English
+  printed text with exact rules, Persian UI unchanged, card back
+  preserved unchanged (EXPLODING CATS branding). Species source
+  cards are taller than the game ratio: centred on board-sampled
+  emerald padding, no distortion or text loss.
+- Cat cards are again the five separate special-cat species with
+  one artwork each (`assets/cards/cat_card/0..4.png`): Beard Cat,
+  Cattermelon, Hairy Potato Cat, Rainbow-Ralphing Cat, Tacocat —
+  4 copies each, pair of the same species steals 1 random card.
+  The merged group artwork and character chips are gone;
+  Fuse/Luna/Miso/Bramble/Zora are player avatars only.
+- Dynamite + probability gauge is the exact approved painted
+  object per risk state (striped sticks, metallic binding,
+  engraved brass paw medallion, rope fuse, mounted gauge,
+  countdown ring, glow/sparks/smoke), background keyed to
+  transparency. Only the dial face inside the painted housing is
+  overlaid so needle/percent stay exact. The defuse countdown is
+  a separate plain brass tick ring behind the sprite.
+- Probability exact and unchanged:
+  `round(100 * remaining Exploding Kittens in draw pile / total
+  remaining draw-pile cards)`, 0 on an empty pile; needle, zones
+  and displayed number always agree.
+- Risk presentation is visual only, on the displayed percent:
+  LOW 0-19 green/stable/no vibration; MEDIUM 20-49 amber/subtle
+  vibration/stronger sparks; HIGH 50-100 red/pulsating
+  vibration/stronger sparks + smoke. No warning sound (existing
+  audio is an optional UI click, off by default).
+- Gameplay, AI, turn flow, effects, probability, touch and RTL
+  behaviour unchanged; local table/pass-and-play only.
+- Tests: core 444, AI 881, table 60, UI smoke PASS (incl. species
+  artworks separate, risk boundaries 19/20/49/50, exact probability
+  3/7=43% and empty pile 0). Screenshots inspected:
+  `../screenshots/visual-upgrade/fidelity/` (concept vs intended vs
+  side-by-side vs in-game normal/tall/table/cat-pair/gauge states).
+- Android v1.33 (code 34), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.33.apk` (37,505,665 bytes), sha256
+  ea75dae3bee8273ee614c24b481beb5a040c4aa46d5ea31d67d6a5a8e3f4f04b.
+- Snapshot note: card/gauge/character PNGs are binaries omitted from
+  the UTF-8 GitHub snapshot; restore `assets/` locally to rebuild.

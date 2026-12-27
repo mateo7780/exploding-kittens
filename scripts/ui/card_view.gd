@@ -1,10 +1,11 @@
 class_name EKCardView
 extends Button
-## One card face: premium artwork from assets/cards/ (English-only
+## One card face: emblem artwork from assets/cards/ (English-only
 ## printed text) when available, otherwise a coloured procedural
 ## fallback with the English name + rule summary. No Persian text
-## is ever drawn on the card; cat-card variants carry a small
-## English character chip so matching pairs stay identifiable.
+## is ever drawn on the card and no overlay chip is needed: each
+## special-cat species has its own artwork, title and silhouette,
+## so matching pairs are identifiable from the face itself.
 
 var card: Dictionary = {}
 var face_down := false
@@ -20,7 +21,6 @@ var _selected := false
 var _elevation := 0.0
 var _playable := true
 var _tex_rect: TextureRect
-var _chip: Label
 var _fallback_box: VBoxContainer
 
 
@@ -49,15 +49,6 @@ func _init(p_card: Dictionary = {}, p_face_down := false,
 	_fallback_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_fallback_box)
 
-	_chip = Label.new()
-	_chip.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_chip.position = Vector2(6, 6)
-	_chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_chip.add_theme_font_size_override("font_size", 15)
-	_chip.add_theme_color_override("font_color", Color.WHITE)
-	add_child(_chip)
 
 	_refresh_face()
 
@@ -106,14 +97,11 @@ func set_playable(value: bool) -> void:
 
 
 ## v1.24: fan card size changes with hand size (50 cards = ~97px
-## wide). Keep the variant chip readable at small sizes.
+## wide). The emblem faces stay identifiable at that size from
+## dominant colour + silhouette + title, with no overlay text.
 func set_card_size(card_size: Vector2) -> void:
 	custom_minimum_size = card_size
 	size = card_size
-	if _chip != null:
-		var fs := int(clampf(card_size.x * 0.085, 10.0, 16.0))
-		_chip.add_theme_font_size_override("font_size", fs)
-		_chip.reset_size()
 
 
 func _refresh_face() -> void:
@@ -122,24 +110,6 @@ func _refresh_face() -> void:
 		tex = EKCardCatalog.back_texture()
 	elif not card.is_empty():
 		tex = EKCardCatalog.texture_for(card)
-	# Variant chip (cat cards only): English character name on a
-	# coloured brass-edged plaque; everything else needs no overlay
-	# because the artwork itself carries title + rules in English.
-	var chip_text := "" if face_down else EKCardCatalog.variant_en(card)
-	_chip.text = chip_text
-	_chip.visible = chip_text != ""
-	if _chip.visible:
-		var chip_bg := StyleBoxFlat.new()
-		chip_bg.bg_color = EKCardCatalog.color_of(card).darkened(0.25)
-		chip_bg.border_color = Color(0.85, 0.68, 0.38, 0.95)
-		chip_bg.set_border_width_all(2)
-		chip_bg.set_corner_radius_all(8)
-		chip_bg.content_margin_left = 8
-		chip_bg.content_margin_right = 8
-		chip_bg.content_margin_top = 2
-		chip_bg.content_margin_bottom = 2
-		_chip.add_theme_stylebox_override("normal", chip_bg)
-		_chip.reset_size()
 	_tex_rect.texture = tex
 	_tex_rect.visible = tex != null
 	_fallback_box.visible = tex == null
@@ -160,7 +130,8 @@ func _refresh_face() -> void:
 			en.text = "EXPLODING CATS"
 		elif not card.is_empty():
 			var info := EKCardCatalog.info(String(card.get("name", "")))
-			en.text = String(info["en"]).to_upper()
+			var species := EKCardCatalog.variant_en(card)
+			en.text = species if species != "" else String(info["en"]).to_upper()
 			desc.text = String(info.get("desc_en", ""))
 		_fallback_box.add_child(en)
 		_fallback_box.add_child(desc)
