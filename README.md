@@ -388,3 +388,32 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   glow/core/sparks; ~27% clearly orange/sparking, higher red-hot.
 - Tests: core 444, AI 881, table 60, UI smoke PASS. Screenshots
   screenshots/v121/ normal + tall 720x1600 reviewed.
+
+## v1.22 public target windows, 3D piles/gauge, scroll-focus fan
+- Cat-pair steal («از چه کسی بدزدی؟») and Favor («از چه کسی لطف
+  بخواهی؟») target windows are public: they show WITHOUT holding
+  the thumb, the thumb zone is not offered, and the hand is forced
+  hidden while the window is open. See the Future and the private
+  give-card choice keep the thumb behaviour.
+- Centre draw/discard piles slightly larger (game 214x300, table
+  150x210, seating 162x227) with layered stack edges + contact
+  shadow that follow the real pile height (empty discard flat).
+  Original card images/shape unchanged.
+- Unified gauge+dynamite depth pass: contact shadow, bevelled
+  brass dial rim, glass highlight, needle shadow, cylindrical
+  stick shading, band/plate shadows. Heat/spark behaviour unchanged.
+- Fan hand cards larger (208x291, was 196x274); focus enlarge/lift
+  only during a horizontal scroll (never on press/tap), focused
+  card bigger/higher (x1.44, lift 154; large hands x1.46/126),
+  neighbours part sideways, continuous weights (no flicker),
+  large-hand rows/readability kept, no clipping normal or tall.
+- Tests: core 444, AI 881, table 60, UI smoke PASS incl. v1.22
+  target-privacy (visible without peek, hand hidden, future still
+  private), pile size/depth, gauge depth, focused scale/lift
+  assertions. Screenshots screenshots/v122/ normal + tall
+  720x1600 reviewed (menu/table/seating/fan/browse/large hand/
+  target steal+favor/future-private/gauge).
+- Android v1.22 (code 23), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.22.apk` (30,563,868 bytes), sha256
+  1ae3cc98e1c897c80234869bc5b06fe34bf2e33b16ada235e85f68496f94ba92.
+  On-phone test still pending Hosein's report.

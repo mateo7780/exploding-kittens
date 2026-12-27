@@ -82,6 +82,11 @@ var _browse_focus_target := -1.0
 # under a real finger, so enlarge weight is distance in slot space.
 var _browse_point := Vector2.INF # smoothed visual focus point
 var _browse_point_target := Vector2.INF # finger point (hand-local)
+# v1.22: focus enlarge/lift ONLY during a horizontal scroll, never
+# on a plain press/tap. Strength ramps smoothly once the finger has
+# slid sideways past the threshold, so nothing pops or flickers.
+var _browse_scroll_active := false
+var _browse_strength := 0.0
 var _fan_layout_count := 0 # smoke: motion must not rebuild the hand
 # v1.12 race guards: every async owner carries a token; a stale
 # coroutine/tween/timer can never clear a newer owner's state.
@@ -103,10 +108,13 @@ var _kitten_deadline_msec := 0 # v1.16 guaranteed overlay clear
 var _explosion_deadline_msec := 0
 var _fx: EKFXLayer
 var _overlay_layer: CanvasLayer
-# v1.11 (Hosein): centre piles slightly larger and exactly the same
-# size as a fan card (was 176x246, fan was ~214x300).
-const CARD_SIZE := Vector2(196, 274)
-const PILE_SIZE := CARD_SIZE
+# v1.22 (Hosein): fan cards a bit larger (was 196x274) and the
+# centre piles slightly larger still (was 196x274), with layered
+# 3D stack depth. Original card images/shape unchanged.
+const CARD_SIZE := Vector2(208, 291)
+const PILE_SIZE := Vector2(214, 300)
+const TABLE_PILE_SIZE := Vector2(150, 210) # v1.22: was 138x193
+const SEATING_PILE_SIZE := Vector2(162, 227) # v1.22: was 150x210
 # v1.15 senior-design palette: deep felt, warm cream type, one gold
 # accent, restrained red only for danger. Every surface uses these.
 const C_FELT := Color(0.045, 0.23, 0.16)
@@ -636,6 +644,90 @@ func _setup_screenshot_state(state_name: String) -> void:
 				_turn_banner.visible = false
 			_peek_anchor_down()
 			_refresh()
+		"targetsteal", "targetfavor", "futureprivate":
+			# v1.22 public target windows (no thumb, hand hidden)
+			# vs private See the Future (thumb-gated, hidden here).
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261227, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			_cover_mode = ""
+			_enter_private_view(0)
+			if state_name == "targetsteal":
+				engine.state.player_by_id(0).hand = [
+					EKCard.new(1601, EKCard.CAT_CARD, 1),
+					EKCard.new(1602, EKCard.CAT_CARD, 1),
+					EKCard.new(1603, EKCard.DEFUSE, 0)]
+				_hand_order[0] = [1601, 1602, 1603]
+				apply_ui_action({"type": "play_cat_pair",
+					"player_id": 0, "card_id": 1601,
+					"second_card_id": 1602})
+			elif state_name == "targetfavor":
+				engine.state.player_by_id(0).hand = [
+					EKCard.new(1611, EKCard.FAVOR, 0),
+					EKCard.new(1612, EKCard.DEFUSE, 0),
+					EKCard.new(1613, EKCard.SKIP, 0)]
+				_hand_order[0] = [1611, 1612, 1613]
+				apply_ui_action({"type": "play_card",
+					"player_id": 0, "card_id": 1611})
+			else:
+				engine.state.player_by_id(0).hand = [
+					EKCard.new(1621, EKCard.SEE_THE_FUTURE, 0),
+					EKCard.new(1622, EKCard.DEFUSE, 0),
+					EKCard.new(1623, EKCard.SKIP, 0)]
+				_hand_order[0] = [1621, 1622, 1623]
+				apply_ui_action({"type": "play_card",
+					"player_id": 0, "card_id": 1621})
+			engine.advance_time(100000) # Nope window resolves
+			_drain_events_to_log()
+			_refresh()
+			_drive()
+			_turn_banner_time = 0.0
+			if _turn_banner != null:
+				_turn_banner.visible = false
+			_refresh()
+		"largefocus":
+			# v1.22: 20-card hand, horizontal-scroll focus mid-fan.
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین"},
+				{"kind": "human", "difficulty": "", "name": "سارا"},
+				{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+			], 20261227, PENDING_WINDOW_MS)
+			engine.state.play_order = [0, 1, 2]
+			engine.state.current_pos = 0
+			_cover_mode = ""
+			_enter_private_view(0)
+			var bigf: Array = []
+			var typesf := [EKCard.ATTACK, EKCard.SKIP, EKCard.FAVOR,
+				EKCard.NOPE, EKCard.SHUFFLE, EKCard.SEE_THE_FUTURE,
+				EKCard.CAT_CARD, EKCard.CAT_CARD, EKCard.ATTACK,
+				EKCard.SKIP]
+			for i in 20:
+				var tf := String(typesf[i % typesf.size()])
+				bigf.append(EKCard.new(1631 + i, tf,
+					1 if tf == EKCard.CAT_CARD else 0))
+			engine.state.player_by_id(0).hand = bigf
+			_hand_order[0] = []
+			for i in 20:
+				_hand_order[0].append(1631 + i)
+			_sig_hand = ""
+			_sig_piles = ""
+			_turn_banner_time = 0.0
+			if _turn_banner != null:
+				_turn_banner.visible = false
+			_peek_anchor_down()
+			_refresh()
+			await get_tree().create_timer(0.4).timeout
+			for cid in _fan_targets.keys():
+				var cvf = _hand_views.get(cid)
+				if cvf != null and is_instance_valid(cvf):
+					cvf.position = _fan_targets[cid]["pos"]
+					cvf.rotation_degrees = float(_fan_targets[cid]["rot"])
+			_fan_press(_card_centre_global(1631), _card_in_hand(1631))
+			_fan_motion(_card_centre_global(1640), Vector2(300, 0))
 		"explosion":
 			engine.state.player_by_id(1).is_alive = false
 			_pending_explosion = {"player_id": 1}
@@ -1425,12 +1517,14 @@ func _build_game() -> void:
 	_full_rect(_game_panel)
 	for side in ["left", "right"]:
 		_game_panel.add_theme_constant_override("margin_" + side, 18)
-	_game_panel.add_theme_constant_override("margin_top", 14)
+	_game_panel.add_theme_constant_override("margin_top", 8)
 	# v1.7: action buttons clear of the bottom edge (grip safety).
-	_game_panel.add_theme_constant_override("margin_bottom", 72)
+	# v1.22: slightly tighter margins/separation so the larger
+	# fan cards and centre piles fit without overlapping the log.
+	_game_panel.add_theme_constant_override("margin_bottom", 56)
 	add_child(_game_panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 10)
+	box.add_theme_constant_override("separation", 6)
 	_game_panel.add_child(box)
 
 	var top := HBoxContainer.new()
@@ -1538,11 +1632,13 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	deck.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	deck.rotation_degrees = 2.0
 	deck.position = Vector2(0, 56)
+	deck.set_pile_depth(3) # v1.22 layered stack edges + shadow
 	root.add_child(deck)
 	var discard := EKCardView.new({}, false, pile_size)
 	discard.name = "discard"
 	discard.disabled = true
 	discard.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	discard.set_pile_depth(3)
 	discard.rotation_degrees = -3.0
 	discard.position = Vector2(pile_size.x + 26.0, 56)
 	discard.modulate = Color(1, 1, 1, 0.9)
@@ -1590,10 +1686,17 @@ func _refresh_center_piles(root: Control) -> void:
 		var n := maxi(2, configs.size())
 		deck_n = 45 - 8 * n + (n - 1) + mini(6 - n, 2)
 		pct = int(round(100.0 * float(n - 1) / float(maxi(1, deck_n))))
+	var deck := root.get_node_or_null("deck") as EKCardView
+	if deck != null:
+		# Stack depth follows the real pile height (empty = flat).
+		deck.set_pile_depth(0 if deck_n == 0 else
+			1 if deck_n < 5 else 2 if deck_n < 12 else 3)
 	var discard := root.get_node_or_null("discard") as EKCardView
 	if discard != null:
 		discard.set_card(top, false)
 		discard.modulate = Color.WHITE
+		discard.set_pile_depth(0 if disc_n == 0 else
+			1 if disc_n < 4 else 2 if disc_n < 10 else 3)
 	var gauge := root.get_node_or_null("gauge") as EKKittenGauge
 	if gauge != null:
 		gauge.set_percent(pct, "٪" + fa_num(pct))
@@ -1695,12 +1798,12 @@ func _rebuild_seating() -> void:
 	_seating_panel.add_child(back)
 	# v1.15: centre piles + ring gauge always on the table, even
 	# while seating (the screen used to be an empty void).
-	_seating_piles = _make_center_piles(Vector2(150, 210))
+	_seating_piles = _make_center_piles(SEATING_PILE_SIZE)
 	_seating_piles.set_anchors_preset(Control.PRESET_CENTER)
-	_seating_piles.offset_left = -163
-	_seating_piles.offset_right = 163
-	_seating_piles.offset_top = -150
-	_seating_piles.offset_bottom = 146
+	_seating_piles.offset_left = -175
+	_seating_piles.offset_right = 175
+	_seating_piles.offset_top = -158
+	_seating_piles.offset_bottom = 173
 	_seating_panel.add_child(_seating_piles)
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
@@ -1943,7 +2046,7 @@ func _rebuild_table() -> void:
 	centre.add_theme_constant_override("separation", 8)
 	_table_panel.add_child(centre)
 	# v1.15: deck + discard + ring gauge always at table centre.
-	_table_piles = _make_center_piles(Vector2(138, 193))
+	_table_piles = _make_center_piles(TABLE_PILE_SIZE)
 	var piles_centre := CenterContainer.new()
 	piles_centre.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	piles_centre.add_child(_table_piles)
@@ -2400,12 +2503,22 @@ func start_game(p_configs: Array, seed_value := 0,
 ## while a thumb holds an edge anchor (lower third, clear of the bottom
 ## edge so the grip stays safe). Releasing hides the hand instantly and
 ## cancels any in-progress drag — cheating becomes visible, not silent.
+## v1.22 (Hosein): cat-pair steal / Favor target choice is PUBLIC —
+## «از چه کسی بدزدی؟» / «از چه کسی لطف بخواهی؟» shows without holding
+## the thumb and the hand stays hidden while it is open. See the
+## Future and the private give-card choice keep thumb behaviour.
+func _is_target_stage(stage: String) -> bool:
+	return stage in [EKGameState.STAGE_CHOOSE_STEAL_TARGET,
+		EKGameState.STAGE_CHOOSE_FAVOR_TARGET]
+
+
 func _peek_required() -> bool:
 	return engine != null and human_count() > 1 and viewer_id >= 0 \
 		and is_human(viewer_id) and _game_panel.visible \
 		and _cover_mode == "" and _kitten_reveal.is_empty() \
 		and (not engine.pending_open() or _claim_pid == viewer_id) \
 		and _pending_explosion.is_empty() \
+		and not _is_target_stage(engine.state.stage) \
 		and engine.state.phase == EKGameState.PHASE_PLAY
 
 
@@ -2491,6 +2604,8 @@ func _cancel_card_gestures() -> void:
 	_browse_focus_target = -1.0
 	_browse_point = Vector2.INF
 	_browse_point_target = Vector2.INF
+	_browse_scroll_active = false
+	_browse_strength = 0.0
 	_clear_pair_ghost()
 	if not _deck_pull.is_empty():
 		_deck_pull = {}
@@ -2879,13 +2994,19 @@ func _process(delta: float) -> void:
 			_turn_banner.visible = false
 	# v1.12: smooth the continuous browse focus toward the finger;
 	# relayout only while it actually moves (no per-event rebuild).
+	# v1.22: focus strength ramps only while horizontally scrolling.
 	if not _drag.is_empty() and String(_drag.get("state", "")) == "browse" \
 			and _browse_point != Vector2.INF \
 			and _browse_point_target != Vector2.INF:
 		var fk := 1.0 - exp(-18.0 * delta)
 		var new_point := _browse_point.lerp(_browse_point_target, fk)
-		if new_point.distance_to(_browse_point) > 0.05:
+		var strength_goal := 1.0 if _browse_scroll_active else 0.0
+		var new_strength := lerpf(_browse_strength, strength_goal,
+			1.0 - exp(-12.0 * delta))
+		if new_point.distance_to(_browse_point) > 0.05 \
+				or absf(new_strength - _browse_strength) > 0.002:
 			_browse_point = new_point
+			_browse_strength = new_strength
 			_layout_fan()
 	_animate_fan(delta)
 	_update_play_zone()
@@ -3245,7 +3366,9 @@ func apply_ui_action(action: Dictionary) -> Dictionary:
 		# v1.13: drawing does NOT close it — the card slides into
 		# the still-visible hand (or face-down if thumb is up).
 		if String(action.get("type", "")) in ["play_card",
-				"play_cat_pair", "give_card"]:
+				"play_cat_pair", "give_card", "choose_target"]:
+			# v1.22: target choice is public/thumb-free; closing any
+			# stale peek here stops the next hand leaking open.
 			_close_peek()
 		if String(action.get("type", "")) == "defuse":
 			_defuse_phase = ""
@@ -3548,10 +3671,11 @@ func _refresh_piles(view: Dictionary) -> void:
 		_clear_box(_piles_row)
 		var discard_view := EKCardView.new({}, true, PILE_SIZE)
 		discard_view.rotation_degrees = -4.0
+		discard_view.set_pile_depth(3) # v1.22 stack depth
 		var discard_col := VBoxContainer.new()
 		discard_col.add_theme_constant_override("separation", 4)
 		var info_label := _label("", 21, true)
-		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 108)
+		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 84) # v1.22 room for larger piles/fan
 		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		discard_col.add_child(info_label)
 		discard_view.disabled = true
@@ -3571,11 +3695,11 @@ func _refresh_piles(view: Dictionary) -> void:
 		# holder reserves its space above the piles; dotted line
 		# (no arrowhead) connects it to the draw deck top.
 		var gauge_holder := Control.new()
-		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 108)
+		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 84)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var gauge := EKKittenGauge.new(Vector2(176, 214))
-		gauge.position = Vector2(PILE_SIZE.x - 79.0, -106)
-		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 150.0 - gauge.position.y)
+		gauge.position = Vector2(PILE_SIZE.x - 79.0, -130)
+		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 118.0 - gauge.position.y)
 		gauge.show_caption = false # top ribbons sit right above
 		gauge.z_index = 5
 		gauge_holder.add_child(gauge)
@@ -3585,6 +3709,7 @@ func _refresh_piles(view: Dictionary) -> void:
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
 		draw_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		draw_view.rotation_degrees = 2.0 # v1.7 natural pile tilt
+		draw_view.set_pile_depth(3) # v1.22 stack depth
 		draw_col.add_child(draw_view)
 		var draw_caption := _label("", 19, true)
 		draw_col.add_child(draw_caption)
@@ -3604,13 +3729,20 @@ func _refresh_piles(view: Dictionary) -> void:
 	if texts.get("draw") != draw_caption:
 		texts["draw"] = draw_caption
 		(_pile_widgets["draw_caption"] as Label).text = draw_caption
+	var deck_n122 := int(view["draw_pile_size"])
+	(_pile_widgets["draw_view"] as EKCardView).set_pile_depth(
+		0 if deck_n122 == 0 else 1 if deck_n122 < 5 else
+		2 if deck_n122 < 12 else 3)
 	var discard_view: EKCardView = _pile_widgets["discard_view"]
 	if discard.is_empty():
 		discard_view.set_card({}, false)
 		discard_view.modulate = Color(0.35, 0.35, 0.4, 0.6)
+		discard_view.set_pile_depth(0) # empty slot stays flat
 	else:
 		discard_view.set_card(discard[discard.size() - 1], false)
 		discard_view.modulate = Color.WHITE
+		discard_view.set_pile_depth(1 if discard.size() < 4 else
+			2 if discard.size() < 10 else 3)
 	var discard_caption := "دورریز" if discard.is_empty() \
 		else "دورریز · %s" % fa_num(discard.size())
 	if texts.get("discard") != discard_caption:
@@ -3895,15 +4027,23 @@ func _layout_fan() -> void:
 			browse_dx = dx
 			var dy := (centre0.y - _browse_point.y) \
 				/ maxf(card_size.y * 0.52, 40.0)
-			browse_w = clampf(1.0 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
+			# v1.22 wider falloff (radius 1.55 slots): neighbours
+			# share a little lift and part sideways, the focused
+			# card stays clearly the biggest/highest. Weight is
+			# continuous, so selection can never flicker.
+			browse_w = clampf(1.0 - sqrt(dx * dx + dy * dy) / 1.55,
+				0.0, 1.0)
 			browse_w = browse_w * browse_w * (3.0 - 2.0 * browse_w)
+			# v1.22: no enlarge on press/tap — only once the
+			# horizontal scroll is actually under way.
+			browse_w *= _browse_strength
 		var lift := 0.0
 		var scale_v := Vector2.ONE
 		# Lower rows draw above upper rows; browse/pickup above all.
 		var z := row * 40 + col
 		if browse_w > 0.001:
-			lift = (136.0 if rows == 1 else 112.0) * browse_w # v1.18 higher
-			var bs := 1.0 + (0.36 if rows == 1 else 0.38) * browse_w # v1.18 larger
+			lift = (154.0 if rows == 1 else 126.0) * browse_w # v1.22 higher
+			var bs := 1.0 + (0.44 if rows == 1 else 0.46) * browse_w # v1.22 larger
 			scale_v = Vector2(bs, bs)
 			if cid == _browse_id:
 				z = 150
@@ -3917,8 +4057,8 @@ func _layout_fan() -> void:
 			z = 100
 		var pos := base_pos - Vector2(0, lift)
 		if browse_w > 0.001 and cid != _browse_id:
-			# v1.18: neighbours part sideways for the focused card.
-			pos.x += signf(browse_dx) * 30.0 * browse_w
+			# v1.22: neighbours part sideways for the focused card.
+			pos.x += signf(browse_dx) * 46.0 * browse_w
 		if browse_w > 0.5:
 			# Keep the enlarged card fully on screen.
 			var bw := card_size.x * scale_v.x
@@ -4775,6 +4915,9 @@ func _fan_press(pos: Vector2, card: Dictionary,
 	var cid := int(card["id"])
 	_fan_velocity = 0.0
 	_browse_id = cid
+	# v1.22: press alone never enlarges; horizontal scroll does.
+	_browse_scroll_active = false
+	_browse_strength = 0.0
 	_layout_fan() # ensure stable slots exist before measuring focus
 	_browse_focus_target = _browse_focus_at(pos)
 	_browse_focus = _browse_focus_target
@@ -4810,6 +4953,17 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 			# keeps browsing instead of grabbing mid-slide.
 			_pickup_card()
 		else:
+			# v1.22: focus enlarge starts only on a real horizontal
+			# scroll (sideways slide, not a tap or vertical pull).
+			var slide: Vector2 = pos - (_drag["start"] as Vector2)
+			if not _browse_scroll_active \
+					and absf(slide.x) >= 14.0 \
+					and absf(slide.x) >= absf(slide.y) * 0.9:
+				_browse_scroll_active = true
+				# Start most of the way up; _process ramps the
+				# rest and _animate_fan lerps the visuals, so
+				# the card grows smoothly, never pops.
+				_browse_strength = maxf(_browse_strength, 0.92)
 			# v1.12 sliding browses by continuous focus over stable
 			# slots. _browse_id changes only past a hysteresis band
 			# (midpoint +/- 0.08 slot), so jitter at a boundary can
@@ -4954,6 +5108,8 @@ func _fan_release(pos: Vector2) -> void:
 	_browse_focus_target = -1.0
 	_browse_point = Vector2.INF
 	_browse_point_target = Vector2.INF
+	_browse_scroll_active = false
+	_browse_strength = 0.0
 	_clear_pair_ghost()
 	if state == "picked":
 		# v1.15 (Hosein): Defuse is dragged onto the DISCARD pile
@@ -5357,11 +5513,23 @@ func _refresh_overlays(view: Dictionary) -> void:
 	# Cover (pass-device / privacy) has top priority. Actually remove the
 	# hand from the screen too; a translucent cover alone is not privacy.
 	_cover_overlay.visible = _cover_mode != ""
+	# v1.22: public target window (steal/Favor) — separated from the
+	# peek gate entirely. It shows with NO thumb held (private view
+	# of the chooser, or the public table) and forces the hand
+	# hidden for as long as it is open, thumb or no thumb.
+	var target_open := acting >= 0 and is_human(acting) \
+		and _is_target_stage(stage) and _cover_mode == "" \
+		and _kitten_reveal.is_empty() \
+		and not engine.pending_open() \
+		and _pending_explosion.is_empty() \
+		and (viewer_id == acting
+			or (game_mode == "table" and table_public and viewer_id < 0))
 	# During a Nope window in a multi-human game the phone is shared:
 	# the viewer's fan hand must not sit on top of (or leak through)
 	# the reaction overlay. A sole human keeps their hand visible.
 	var held_id := _held_drag_card_id()
 	var hide_hand := viewer_id < 0 or _cover_mode != "" \
+		or target_open \
 		or not _kitten_reveal.is_empty() \
 		or (engine.pending_open() and human_count() > 1
 			and not (_claim_pid == viewer_id
@@ -5391,6 +5559,9 @@ func _refresh_overlays(view: Dictionary) -> void:
 		_build_nope()
 	# v1.5: one panel at a time — while the kitten reveal is up, the
 	# defuse/target/future panels stay hidden (they overlapped unreadably).
+	# v1.22: human_stage (peek-gated) now covers only the PRIVATE
+	# stages — See the Future, defuse position, give-card. The
+	# public target window above does not consult the thumb at all.
 	var human_stage := acting >= 0 and is_human(acting) \
 		and viewer_id == acting and _cover_mode == "" \
 		and _kitten_reveal.is_empty() \
@@ -5398,9 +5569,7 @@ func _refresh_overlays(view: Dictionary) -> void:
 		and not (game_mode == "table" and table_public) \
 		and (not _peek_required() or _peek_open
 			or _defuse_phase == "position")
-	_target_overlay.visible = human_stage and stage in [
-		EKGameState.STAGE_CHOOSE_STEAL_TARGET,
-		EKGameState.STAGE_CHOOSE_FAVOR_TARGET]
+	_target_overlay.visible = target_open
 	if _target_overlay.visible and rebuild:
 		_build_target(stage)
 	_future_overlay.visible = human_stage \
@@ -6394,14 +6563,16 @@ func run_smoke() -> bool:
 	if absf(pair_c - vp_c) > 8.0:
 		failures.append("v1.11 piles not centred: pair %f vs vp %f"
 			% [pair_c, vp_c])
-	if (_pile_widgets["draw_view"] as Control).size != CARD_SIZE \
+	if (_pile_widgets["draw_view"] as Control).size != PILE_SIZE \
 			or (_pile_widgets["discard_view"] as Control).size \
-			!= CARD_SIZE:
-		failures.append("v1.11 pile size != fan card size: %s %s"
+			!= PILE_SIZE:
+		failures.append("v1.22 pile size != PILE_SIZE: %s %s"
 			% [(_pile_widgets["draw_view"] as Control).size,
 			(_pile_widgets["discard_view"] as Control).size])
-	if _fan_card_size() != CARD_SIZE:
-		failures.append("v1.11 fan card size changed: %s" % _fan_card_size())
+	if _fan_card_size() != CARD_SIZE or CARD_SIZE.x <= 196.0 \
+			or PILE_SIZE.x <= 196.0:
+		failures.append("v1.22 fan/pile not enlarged: fan %s pile %s"
+			% [_fan_card_size(), PILE_SIZE])
 	var gauge_r: Rect2 = (_pile_widgets["gauge"] as Control) \
 		.get_global_rect()
 	# v1.15: ring gauge floats in the gap between the piles.
@@ -6661,7 +6832,7 @@ func run_smoke() -> bool:
 		failures.append("v1.13 draw insert card wrong")
 	var to113: Vector2 = _last_draw_anim.get("to", Vector2.INF)
 	if not _hand_box.get_global_rect().grow(40.0).has_point(to113):
-		failures.append("v1.13 insert does not end in fan slot: %s" % to113)
+		failures.append("v1.13 insert does not end in fan slot: %s hand %s vp %s" % [to113, _hand_box.get_global_rect(), get_viewport_rect().size])
 	await get_tree().create_timer(0.3).timeout
 	if engine.state.player_by_id(0).hand_size() != hand_before113 + 1:
 		failures.append("v1.13 drawn card not in hand after insert")
@@ -7043,6 +7214,252 @@ func run_smoke() -> bool:
 			failures.append("v1.21 seat rectangle border still present pid=%d" % pid)
 	_steal_pid = -1
 	_table_panel.visible = false
+	# --- v1.22 public target windows, pile/gauge depth, fan focus.
+	# Steal target: visible with NO thumb, hand forced hidden.
+	var setup_target_game := func(hand122: Array) -> void:
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "الف"},
+			{"kind": "human", "difficulty": "", "name": "ب"},
+			{"kind": "ai", "difficulty": "medium", "name": "ربات"},
+		], 20261231, 400)
+		engine.state.play_order = [0, 1, 2]
+		engine.state.current_pos = 0
+		_cover_mode = ""
+		_enter_private_view(0)
+		engine.state.player_by_id(0).hand = hand122
+		_hand_order[0] = []
+		for c in hand122:
+			_hand_order[0].append(c.id)
+		_sig_hand = ""
+		_sig_piles = ""
+		_refresh()
+	setup_target_game.call([
+		EKCard.new(1701, EKCard.CAT_CARD, 1),
+		EKCard.new(1702, EKCard.CAT_CARD, 1),
+		EKCard.new(1703, EKCard.DEFUSE, 0)])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	apply_ui_action({"type": "play_cat_pair", "player_id": 0,
+		"card_id": 1701, "second_card_id": 1702})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	if engine.state.stage != EKGameState.STAGE_CHOOSE_STEAL_TARGET:
+		failures.append("v1.22 steal target stage not reached: %s"
+			% engine.state.stage)
+	if _peek_open or not _target_overlay.visible:
+		failures.append("v1.22 steal target not visible without thumb")
+	if _hand_box.visible or _hand_title.visible:
+		failures.append("v1.22 hand visible under steal target window")
+	for cid in _hand_views.keys():
+		if (_hand_views[cid] as Control).visible:
+			failures.append("v1.22 hand card leaked under steal target")
+			break
+	var target_text122 := ""
+	for ch in _target_box.get_children():
+		if ch is Label:
+			target_text122 += (ch as Label).text
+	if not ("بدزدی" in target_text122):
+		failures.append("v1.22 steal target title wrong: " + target_text122)
+	_update_peek_nodes()
+	if _anchor_left.visible:
+		failures.append("v1.22 thumb zone shown during public target")
+	_peek_anchor_down() # thumb must NOT open the hand here
+	_refresh()
+	if _peek_open or _hand_box.visible or not _target_overlay.visible:
+		failures.append("v1.22 thumb opened hand over target window")
+	apply_ui_action({"type": "choose_target", "player_id": 0,
+		"target_id": 1})
+	await get_tree().process_frame
+	if _target_overlay.visible:
+		failures.append("v1.22 steal target window stuck after choice")
+	# Favor target: same public, thumb-free, hand-hidden behaviour.
+	setup_target_game.call([
+		EKCard.new(1711, EKCard.FAVOR, 0),
+		EKCard.new(1712, EKCard.DEFUSE, 0),
+		EKCard.new(1713, EKCard.SKIP, 0)])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	apply_ui_action({"type": "play_card", "player_id": 0,
+		"card_id": 1711})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	if engine.state.stage != EKGameState.STAGE_CHOOSE_FAVOR_TARGET \
+			or _peek_open or not _target_overlay.visible \
+			or _hand_box.visible:
+		failures.append("v1.22 favor target not public/thumb-free/hand-hidden")
+	target_text122 = ""
+	for ch in _target_box.get_children():
+		if ch is Label:
+			target_text122 += (ch as Label).text
+	if not ("لطف" in target_text122):
+		failures.append("v1.22 favor target title wrong: " + target_text122)
+	apply_ui_action({"type": "choose_target", "player_id": 0,
+		"target_id": 1})
+	await get_tree().process_frame
+	if _target_overlay.visible or _steal_pid != 1:
+		failures.append("v1.22 favor choice did not start private give")
+	_steal_pid = -1
+	_steal_opened = false
+	# See the Future stays PRIVATE: hidden without thumb, thumb opens.
+	setup_target_game.call([
+		EKCard.new(1721, EKCard.SEE_THE_FUTURE, 0),
+		EKCard.new(1722, EKCard.DEFUSE, 0),
+		EKCard.new(1723, EKCard.SKIP, 0)])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	apply_ui_action({"type": "play_card", "player_id": 0,
+		"card_id": 1721})
+	engine.advance_time(100000)
+	_drain_events_to_log()
+	_refresh()
+	_drive()
+	await get_tree().process_frame
+	if engine.state.stage != EKGameState.STAGE_VIEWING_FUTURE \
+			or _future_overlay.visible or _hand_box.visible:
+		failures.append("v1.22 future leaked without thumb")
+	_peek_anchor_down()
+	_refresh()
+	await get_tree().process_frame
+	if not _peek_open or not _future_overlay.visible \
+			or not _hand_box.visible:
+		failures.append("v1.22 future did not open with thumb held")
+	_peek_anchor_up()
+	_refresh()
+	if _future_overlay.visible or _hand_box.visible:
+		failures.append("v1.22 future stayed open after thumb up")
+	_peek_anchor_down()
+	apply_ui_action({"type": "close_future", "player_id": 0})
+	_peek_anchor_up()
+	# Pile size + stack depth (game piles and table centre piles).
+	setup_peek_game.call()
+	engine.state.discard_pile.append(EKCard.new(1731, EKCard.SKIP, 0))
+	engine.state.discard_pile.append(EKCard.new(1732, EKCard.ATTACK, 0))
+	engine.state.discard_pile.append(EKCard.new(1733, EKCard.SHUFFLE, 0))
+	engine.state.discard_pile.append(EKCard.new(1734, EKCard.NOPE, 0))
+	_sig_piles = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if PILE_SIZE.x <= 196.0 or TABLE_PILE_SIZE.x <= 138.0 \
+			or SEATING_PILE_SIZE.x <= 150.0:
+		failures.append("v1.22 centre piles not enlarged")
+	if (_pile_widgets["draw_view"] as EKCardView).depth_layers < 3 \
+			or (_pile_widgets["discard_view"] as EKCardView) \
+				.depth_layers < 2:
+		failures.append("v1.22 pile stack depth missing: draw %d disc %d"
+			% [(_pile_widgets["draw_view"] as EKCardView).depth_layers,
+			(_pile_widgets["discard_view"] as EKCardView).depth_layers])
+	_return_to_table()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var table_deck122 := _table_piles.get_node_or_null("deck") as EKCardView
+	if table_deck122 == null or table_deck122.size != TABLE_PILE_SIZE \
+			or table_deck122.depth_layers < 3:
+		failures.append("v1.22 table centre pile size/depth wrong")
+	# Gauge depth layers present, heat behaviour unchanged.
+	gauge_probe = EKKittenGauge.new(Vector2(176, 214))
+	add_child(gauge_probe)
+	if gauge_probe.depth_layers < 4:
+		failures.append("v1.22 gauge depth layers missing")
+	gauge_probe.set_percent(27, "٪۲۷")
+	if gauge_probe.heat_level() < 0.55:
+		failures.append("v1.22 gauge heat behaviour changed")
+	gauge_probe.queue_free()
+	# Fan focus: press alone = no enlarge; horizontal scroll =
+	# focused card larger/higher, neighbours part, no clipping.
+	setup_peek_game.call()
+	var hand122: Array = []
+	for i in 8:
+		hand122.append(EKCard.new(1741 + i, EKCard.SKIP, 0))
+	engine.state.player_by_id(0).hand = hand122
+	_hand_order[0] = []
+	for c in hand122:
+		_hand_order[0].append(c.id)
+	_sig_hand = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_peek_anchor_down()
+	await get_tree().process_frame
+	_layout_fan()
+	for cid in _fan_targets.keys():
+		var cv122 = _hand_views.get(cid)
+		if cv122 != null and is_instance_valid(cv122):
+			cv122.position = _fan_targets[cid]["pos"]
+			cv122.scale = Vector2.ONE
+	_fan_press(_card_centre_global(1744), _card_in_hand(1744))
+	_layout_fan()
+	if _browse_scroll_active or _browse_strength > 0.01 \
+			or (_fan_targets[1744]["scale"] as Vector2).x > 1.01:
+		failures.append("v1.22 fan enlarged on press alone")
+	_fan_motion(_card_centre_global(1745), Vector2(300, 0))
+	_browse_point = _browse_point_target # settle focus for measure
+	_layout_fan()
+	var focus_id122 := _browse_id
+	var focus_scale122: Vector2 = _fan_targets[focus_id122]["scale"]
+	var focus_slot_y122: float = (_fan_slots[focus_id122]["centre"] \
+		as Vector2).y - _fan_card_size().y * 0.5
+	var focus_lift122: float = focus_slot_y122 \
+		- (_fan_targets[focus_id122]["pos"] as Vector2).y
+	if not _browse_scroll_active or focus_scale122.x < 1.35 \
+			or focus_lift122 < 120.0:
+		failures.append("v1.22 scroll focus not larger/higher: scale %s lift %f"
+			% [focus_scale122, focus_lift122])
+	var part122 := 0.0
+	for nb in [focus_id122 - 1, focus_id122 + 1]:
+		if _fan_targets.has(nb) and _fan_slots.has(nb):
+			var slot_x122: float = (_fan_slots[nb]["centre"] as Vector2).x \
+				- _fan_card_size().x * 0.5
+			part122 = maxf(part122, absf(
+				(_fan_targets[nb]["pos"] as Vector2).x - slot_x122))
+	if part122 < 6.0:
+		failures.append("v1.22 neighbours did not part: %f" % part122)
+	var focus_pos122: Vector2 = _fan_targets[focus_id122]["pos"]
+	if focus_pos122.x < -44.0 or focus_pos122.x \
+			+ _fan_card_size().x * focus_scale122.x \
+			> _hand_box.size.x + 44.0:
+		failures.append("v1.22 focused card clipped sideways: %s" % focus_pos122)
+	_fan_release(_card_centre_global(1745))
+	_peek_anchor_up()
+	# Large hand (14) scroll focus still prominent + inside width.
+	setup_peek_game.call()
+	var hand122b: Array = []
+	for i in 14:
+		hand122b.append(EKCard.new(1761 + i, EKCard.SKIP, 0))
+	engine.state.player_by_id(0).hand = hand122b
+	_hand_order[0] = []
+	for c in hand122b:
+		_hand_order[0].append(c.id)
+	_sig_hand = ""
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_peek_anchor_down()
+	await get_tree().process_frame
+	_layout_fan()
+	for cid in _fan_targets.keys():
+		var cv122b = _hand_views.get(cid)
+		if cv122b != null and is_instance_valid(cv122b):
+			cv122b.position = _fan_targets[cid]["pos"]
+	_fan_press(_card_centre_global(1761), _card_in_hand(1761))
+	_fan_motion(_card_centre_global(1767), Vector2(300, 0))
+	_browse_point = _browse_point_target
+	_layout_fan()
+	var big_scale122: Vector2 = _fan_targets[_browse_id]["scale"]
+	var big_pos122: Vector2 = _fan_targets[_browse_id]["pos"]
+	if big_scale122.x < 1.32 or big_pos122.x < -44.0 \
+			or big_pos122.x + _fan_card_size().x * big_scale122.x \
+				> _hand_box.size.x + 44.0:
+		failures.append("v1.22 large-hand focus weak/clipped: scale %s pos %s"
+			% [big_scale122, big_pos122])
+	_fan_release(_card_centre_global(1767))
+	_peek_anchor_up()
 	# --- v1.16 official style + overlay watchdog.
 	if get_node_or_null("party_background") == null:
 		failures.append("v1.16 party wood background missing")

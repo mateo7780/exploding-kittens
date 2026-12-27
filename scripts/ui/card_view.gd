@@ -6,6 +6,11 @@ extends Button
 
 var card: Dictionary = {}
 var face_down := false
+## v1.22 centre-pile stack depth: 0 = single flat card (fan hand),
+## 1..3 = layered card edges + soft shadow peeking out below/right
+## of the top card, so the pile reads as a physical stack. The top
+## card's original image and shape are untouched.
+var depth_layers := 0
 var _selected := false
 var _playable := true
 var _tex_rect: TextureRect
@@ -60,6 +65,49 @@ func set_card(p_card: Dictionary, p_face_down := false) -> void:
 	card = p_card
 	face_down = p_face_down
 	_refresh_face()
+
+
+func set_pile_depth(layers: int) -> void:
+	layers = clampi(layers, 0, 3)
+	if depth_layers == layers:
+		return
+	depth_layers = layers
+	# Stack edges draw outside the card rect; never clip them.
+	clip_contents = depth_layers == 0
+	queue_redraw()
+
+
+func _draw() -> void:
+	if depth_layers <= 0:
+		return
+	# Only the bands OUTSIDE the top card's rect are drawn, so the
+	# original artwork/shape can never be covered: soft contact
+	# shadow first, then stepped cream card-stock edges with dark
+	# separator lines, deepest layer first.
+	var shadow_col := Color(0, 0, 0, 0.36)
+	draw_rect(Rect2(8, size.y, size.x + 2, 16), shadow_col)
+	draw_rect(Rect2(size.x, 14, 10, size.y + 2), shadow_col)
+	draw_circle(Vector2(size.x + 5, size.y + 8), 8.0, shadow_col)
+	for i in range(depth_layers, 0, -1):
+		var off := Vector2(float(i) * 3.5, float(i) * 4.5)
+		var stock := Color(0.90, 0.85, 0.74).darkened(0.09 * float(i))
+		# Bottom edge band + right edge band of this layer.
+		draw_rect(Rect2(off.x, size.y, size.x, off.y), stock)
+		draw_rect(Rect2(size.x, off.y, off.x, size.y), stock)
+		draw_circle(Vector2(size.x + off.x * 0.5, size.y + off.y * 0.5),
+			maxf(off.x, off.y) * 0.55, stock)
+		# Dark separator line at the layer's outer rim.
+		draw_line(Vector2(off.x, size.y + off.y),
+			Vector2(size.x + off.x, size.y + off.y),
+			Color(0.25, 0.18, 0.10, 0.9), 1.6, true)
+		draw_line(Vector2(size.x + off.x, off.y),
+			Vector2(size.x + off.x, size.y + off.y),
+			Color(0.25, 0.18, 0.10, 0.9), 1.6, true)
+	# Thin light catch on the top card's lower/right rim.
+	draw_line(Vector2(6, size.y - 1.0), Vector2(size.x - 6, size.y - 1.0),
+		Color(1, 1, 1, 0.28), 2.0, true)
+	draw_line(Vector2(size.x - 1.0, 6), Vector2(size.x - 1.0, size.y - 6),
+		Color(1, 1, 1, 0.18), 2.0, true)
 
 
 func set_selected(value: bool) -> void:

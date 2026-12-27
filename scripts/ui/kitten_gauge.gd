@@ -6,6 +6,10 @@ extends Control
 ## A subtle dotted line (no arrowhead) connects it to the draw deck.
 
 var percent := 0
+## v1.22 depth pass: contact shadow, bevelled dial rim, glass
+## highlight, shaded stick sides, band/plate shadows. Heat and
+## spark behaviour are unchanged.
+const depth_layers := 4
 ## Point (in this control's local coords) the dotted line runs to —
 ## the draw-deck top. Vector2.ZERO disables the connector.
 var connector_to := Vector2.ZERO
@@ -102,6 +106,12 @@ func _draw() -> void:
 	var cold := Color(0.50, 0.18, 0.13)
 	var hot := Color(1.0, 0.34, 0.08)
 	var stick_col := cold.lerp(hot, heat)
+	# v1.22 contact shadow under the whole bundle.
+	for s in 3:
+		var sh := Rect2(cx - stick_w * 1.62 + 5.0 + float(s) * 3.0,
+			stick_top + 8.0 + float(s) * 4.0, stick_w * 3.24,
+			stick_bottom - stick_top)
+		draw_rect(sh, Color(0, 0, 0, 0.16 - float(s) * 0.04))
 	for i in 3:
 		var x := cx + float(i - 1) * (stick_w + 5.0) - stick_w * 0.5
 		var rect := Rect2(x, stick_top, stick_w, stick_bottom - stick_top)
@@ -111,8 +121,16 @@ func _draw() -> void:
 		# Rounded cap + highlight + heat core.
 		draw_circle(Vector2(x + stick_w * 0.5, rect.position.y + 2.0),
 			stick_w * 0.5, stick_col.lightened(0.12))
+		draw_arc(Vector2(x + stick_w * 0.5, rect.position.y + 2.0),
+			stick_w * 0.5 - 2.0, PI * 1.05, PI * 1.75, 16,
+			Color(1, 1, 1, 0.30), 3.0, true)
 		draw_rect(Rect2(x + 3.0, rect.position.y + 6.0, 5.0,
 			rect.size.y - 12.0), Color(1, 1, 1, 0.16))
+		# v1.22 shaded right side: sticks read as cylinders.
+		draw_rect(Rect2(x + stick_w - 7.0, rect.position.y + 4.0, 7.0,
+			rect.size.y - 8.0), Color(0, 0, 0, 0.28))
+		draw_rect(Rect2(x + stick_w - 11.0, rect.position.y + 4.0, 4.0,
+			rect.size.y - 8.0), Color(0, 0, 0, 0.14))
 		if heat > 0.10:
 			draw_rect(Rect2(x + stick_w * 0.22, rect.position.y + 8.0,
 				stick_w * 0.56, rect.size.y - 16.0),
@@ -123,13 +141,25 @@ func _draw() -> void:
 	# Brass bands tying the bundle together.
 	for fy in [0.30, 0.78]:
 		var by := lerpf(stick_top, stick_bottom, fy)
+		# v1.22 band drop shadow + bottom shade for depth.
+		draw_rect(Rect2(cx - stick_w * 1.62 + 2.0, by + 4.0,
+			stick_w * 3.24, 13.0), Color(0, 0, 0, 0.30))
 		draw_rect(Rect2(cx - stick_w * 1.62, by, stick_w * 3.24, 13.0),
 			Color(0.62, 0.47, 0.24))
 		draw_rect(Rect2(cx - stick_w * 1.62, by, stick_w * 3.24, 3.0),
 			Color(0.88, 0.72, 0.42))
+		draw_rect(Rect2(cx - stick_w * 1.62, by + 10.0, stick_w * 3.24, 3.0),
+			Color(0.30, 0.21, 0.09))
 	# Dial integrated on top of the bundle.
-	draw_circle(dial_c + Vector2(0, 5), r + 7.0, Color(0, 0, 0, 0.28))
+	# v1.22 layered shadow + bevelled brass rim (dark base ring,
+	# lit top arc, shaded bottom arc) so the dial sits proud.
+	draw_circle(dial_c + Vector2(4, 9), r + 8.0, Color(0, 0, 0, 0.30))
+	draw_circle(dial_c + Vector2(2, 6), r + 7.0, Color(0, 0, 0, 0.28))
 	draw_circle(dial_c, r + 6.0, Color(0.09, 0.06, 0.045))
+	draw_arc(dial_c, r + 4.0, PI * 0.95, PI * 1.95, 40,
+		Color(1.0, 0.88, 0.55, 0.55), 3.0, true)
+	draw_arc(dial_c, r + 4.0, PI * 0.05, PI * 0.85, 40,
+		Color(0, 0, 0, 0.45), 3.0, true)
 	draw_arc(dial_c, r + 6.0, 0, TAU, 64,
 		Color(0.85, 0.45, 0.20).lerp(Color(1.0, 0.55, 0.15), heat)
 			if heat > 0.55 else Color(0.78, 0.62, 0.32), 4.0, true)
@@ -149,10 +179,20 @@ func _draw() -> void:
 	var na := start + sweep * float(percent) / 100.0
 	var tip := dial_c + Vector2(cos(na), sin(na)) * (r - 20.0)
 	var side := Vector2(-sin(na), cos(na)) * 6.5
+	# v1.22 needle drop shadow + glass highlight over the dial.
+	draw_colored_polygon(PackedVector2Array([tip + Vector2(3, 4),
+		dial_c + side + Vector2(3, 4), dial_c - side + Vector2(3, 4)]),
+		Color(0, 0, 0, 0.35))
 	draw_colored_polygon(PackedVector2Array([tip, dial_c + side,
 		dial_c - side]), Color(0.88, 0.68, 0.34))
+	draw_circle(dial_c + Vector2(2, 3), 10.5, Color(0, 0, 0, 0.35))
 	draw_circle(dial_c, 10.5, Color(0.82, 0.65, 0.33))
+	draw_circle(dial_c + Vector2(-3, -3), 4.0, Color(1, 0.95, 0.80, 0.8))
 	draw_circle(dial_c, 4.5, Color(1, 1, 1))
+	draw_arc(dial_c, r - 4.0, PI * 1.08, PI * 1.62, 32,
+		Color(1, 1, 1, 0.20), 7.0, true)
+	draw_arc(dial_c, r - 13.0, PI * 1.15, PI * 1.50, 24,
+		Color(1, 1, 1, 0.10), 12.0, true)
 	# Fuse curling from the bundle top beside the dial, sparking
 	# harder as percent rises.
 	var fuse_base := Vector2(cx + stick_w * 1.45, stick_top + 4.0)
@@ -176,6 +216,12 @@ func _draw() -> void:
 		draw_circle(fuse_tip, 2.6, Color(1.0, 0.92, 0.70))
 	# Percent plate across the bundle.
 	var plate := Rect2(cx - 42, size.y - 54, 84, 40)
+	# v1.22 plate shadow + top light edge.
+	draw_rect(Rect2(plate.position + Vector2(3, 5), plate.size),
+		Color(0, 0, 0, 0.38))
 	draw_rect(plate, Color(0.09, 0.06, 0.04, 0.96))
+	draw_line(plate.position + Vector2(2, 1.5),
+		plate.position + Vector2(plate.size.x - 2, 1.5),
+		Color(1, 0.90, 0.62, 0.45), 2.0, true)
 	draw_rect(plate, Color(0.78, 0.62, 0.32).lerp(
 		Color(1.0, 0.45, 0.15), heat), false, 2.5)
