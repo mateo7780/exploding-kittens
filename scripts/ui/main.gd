@@ -10144,6 +10144,8 @@ func run_smoke() -> bool:
 			failures.append("v1.36 gauge/path state still present")
 		if DEFUSE_TIMER_SEC != 10.0:
 			failures.append("v1.36 defuse timer != 10s")
+		if EKDefuseLayer.MEDALLION_PAW_SCALE < 0.68:
+			failures.append("v1.37 brass paw medallion too small")
 		if not selected_ids.is_empty():
 			failures.append("v1.36 DEFUSE auto-forwarded/selected")
 		# Full-size piles: bomb never shrinks deck/discard.

@@ -814,3 +814,31 @@ Android v1.36 (code 37), no permissions, debug-signed, arm64:
 Snapshot note: card/gauge/character PNGs are binaries omitted
 from the UTF-8 GitHub snapshot; restore `assets/` locally to
 rebuild.
+
+## v1.37 — brass paw medallion bomb centre
+Hosein chose option A for the empty large-bomb centre: a large
+raised antique-brass paw medallion (four oval toes over a broad
+three-lobed pad, layered relief shading with the shared upper-left
+light, contact shadow, recessed dark field, double engraved brass
+rings and rivets) now fills the plate that covers the sprite's
+painted gauge. Everything else is preserved exactly: no inner
+gauge/needle/zones/percent/EXPLOSION CHANCE text, bomb as pure
+background layer (mouse_filter IGNORE, below the game panel),
+5-player HUD and deck-left/discard-right positions unchanged,
+full-size piles and fanned hand above the bomb, outer countdown
+arc with seconds badge at 12 o'clock, short braided fuse with
+clearance, no dotted drag path or golden arrow, DEFUSE not
+auto-selected (player finds it), 10-second defuse timer, Persian
+UI numerals with English card text. Gameplay/AI/rules unchanged;
+local only.
+Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.37
+medallion scale assertion plus all v1.35/v1.36 layer, timer,
+full-size pile, fuse-clearance and real-drag assertions).
+Screenshots inspected: `../screenshots/v137/` (5-player defuse at
+720x1600 and 720x1280; brass paw medallion fills the bomb centre).
+Android v1.37 (code 38), no permissions, debug-signed, arm64:
+`publish/ExplodingCats-1.37.apk` (36,346,238 bytes), sha256
+`4a053a2f58f9b1a539c469f4d5f3ff89208cbfc1027d4a5008564913b3634a50`.
+Snapshot note: card/gauge/character PNGs are binaries omitted
+from the UTF-8 GitHub snapshot; restore `assets/` locally to
+rebuild.
