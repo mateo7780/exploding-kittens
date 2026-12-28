@@ -747,3 +747,38 @@ Snapshot note: card/gauge/character PNGs are binaries omitted
 from the UTF-8 GitHub snapshot; restore `assets/` locally (or
 regenerate species/bomb via `tools/reframe_v134_assets.py` from
 the approved concepts) to rebuild.
+
+## v1.35 — layered defuse stage, larger profiles
+Approved layered mockup implemented exactly: large cinematic
+modern bomb in a visual background layer (mouse_filter IGNORE,
+below piles/labels/hand/buttons), exactly concentric inside a
+single depleting countdown arc (orange→red) with the seconds
+badge at 12 o'clock; soft red-orange danger glow behind the
+bomb only; deck left / discard right unchanged with labels
+readable above the glow; golden discard highlight + arrow and
+a dotted drag path from the DEFUSE top edge curving beside the
+bomb to the arrow; inner explosion-chance gauge brighter with
+exact formula (remaining kittens / remaining draw pile ×100),
+needle and green/amber/red zones; short braided fuse with
+clearance from badge/labels/arrow; DEFUSE auto-selected and
+pulled forward in the ordered fan; slim Persian banner above
+the piles («خنثی‌ساز»), printed card text English; top safe
+area. Player profiles enlarged: table/seat avatars 134px,
+profile cards 260×284, header avatars 68px on tall screens.
+Fan browse focus/hysteresis hardened for large overlapping
+cards; stale fan targets pruned; defuse state cleared on new
+game. Gameplay/AI/rules/turns unchanged; local only.
+Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.35
+assertions: layer below game panel + touch-through, badge at
+12 o'clock, bomb size on tall screen, gauge percent = formula,
+drag path origin/arrow, discard right of deck, banner clear of
+profiles/piles, enlarged profiles, safe area, real drag of
+DEFUSE through the layer onto the discard).
+Screenshots inspected: `../screenshots/v135/` (defuse at
+720x1280 and 720x1600, game/table at 720x1600).
+Android v1.35 (code 36), no permissions, debug-signed, arm64:
+`publish/ExplodingCats-1.35.apk` (36,346,238 bytes), sha256
+06208b25703a92123b4f3136dd71c6792641f8ff4f28367732f5ea5792892fff.
+Snapshot note: card/gauge/character PNGs are binaries omitted
+from the UTF-8 GitHub snapshot; restore `assets/` locally to
+rebuild.

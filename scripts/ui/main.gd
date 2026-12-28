@@ -26,7 +26,7 @@ const PICKUP_PULL_PX := 24.0 # v1.24: was 30 (freeze makes 24 safe)
 const FAN_FREEZE_PULL_PX := 12.0
 const FAN_HYST_X := 7.0
 const FAN_HYST_Y := 10.0
-const FAN_INSERT_HYST := 0.15 # slots
+const FAN_INSERT_HYST := 0.45 # slots
 const FAN_ANIM_RATE := 18.0
 const FAN_PICKED_SCALE := 1.18
 ## v1.4 draw-by-pulling: the deck card must be pulled at least this far
@@ -133,7 +133,7 @@ const CARD_SIZE := Vector2(210, 294) # exact 5:7
 const PILE_SIZE := Vector2(205, 287) # exact 5:7
 const TABLE_PILE_SIZE := Vector2(170, 238) # v1.34: was 150x210
 const SEATING_PILE_SIZE := Vector2(175, 245) # v1.34: was 162x227
-const PROFILE_SIZE := Vector2(244, 262) # v1.34: was 252x210 (content overflowed)
+const PROFILE_SIZE := Vector2(260, 284) # v1.35: larger profiles (Hosein)
 const GUARD_HOLD_MS := 600 # v1.34 menu/settings accidental-touch guard
 # v1.15 senior-design palette: deep felt, warm cream type, one gold
 # accent, restrained red only for danger. Every surface uses these.
@@ -189,7 +189,9 @@ var _defuse_time_left := 0.0
 var _defuse_bar: ProgressBar
 var _defuse_count_label: Label
 var _defuse_hint_label: Label
-var _defuse_target: PanelContainer # centre drop target for the Defuse
+var _defuse_target: PanelContainer # v1.35 slim instruction banner
+var _defuse_layer: EKDefuseLayer # v1.35 layered bomb/timer (visual only)
+var _defuse_layer_was_visible := false
 var _explosion_overlay: Control
 var _explosion_box: VBoxContainer
 var _pending_explosion: Dictionary = {}
@@ -1343,6 +1345,16 @@ func _build_ui() -> void:
 	bg.name = "party_background"
 	_full_rect(bg)
 	add_child(bg)
+	# v1.35: defuse bomb/timer visual layer sits BELOW the game
+	# panel (piles, labels, hand, buttons) and ignores touches,
+	# so dragging DEFUSE to the discard is never blocked.
+	_defuse_layer = EKDefuseLayer.new()
+	_defuse_layer.name = "defuse_layer"
+	_defuse_layer.font = _font_bold
+	_defuse_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_full_rect(_defuse_layer)
+	_defuse_layer.visible = false
+	add_child(_defuse_layer)
 	_build_menu()
 	_build_game()
 	_build_seating_panel()
@@ -1483,7 +1495,7 @@ func _build_v17_nodes() -> void:
 	_defuse_count_label = _label("", 30, true)
 	_defuse_count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(_defuse_count_label)
-	_defuse_hint_label = _label("🧯 «خنثی» را روی دورریز بکش!", 24, true)
+	_defuse_hint_label = _label("🧯 «خنثی‌ساز» را روی دورریز بکش!", 26, true)
 	var dlabel := _defuse_hint_label
 	dlabel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dbox.add_child(dlabel)
@@ -1715,7 +1727,7 @@ const HOW_TO_PLAY := """📖 چطور بازی کنیم؟
 🪑 حالت میز: گوشی وسط میز می‌ماند؛ اول کارت پروفایل هرکس را بکشید و هرجای میز که نشسته بگذارید — ترتیب نوبت از روی جای کارت‌ها دور میز حساب می‌شود و مسیر مینیمال دور میز همه را وصل می‌کند و بخش روشن، رسیدن نوبت را نشان می‌دهد. هرکس دکمهٔ «نه!»ی خودش را روی کارت پروفایلش دارد و دکمه‌ها همیشه فعال به نظر می‌رسند تا معلوم نشود چه کسی «نه» دارد؛ پنجرهٔ واکنش بعد از هر کارت با زمان ثابت می‌آید و زود بسته نمی‌شود. برای دیدن دست یا انتخاب خصوصی، بازیکن گوشی را برمی‌دارد؛ هیچ مرحلهٔ «بذار وسط»ی در کار نیست و گربهٔ انفجاری همان‌جا روی صفحه نشان داده و خنثی می‌شود، فقط جای برگرداندنش مخفی می‌ماند.
 🃏 دست بادبزنی: انگشتت را روی کارت‌ها بلغزان تا هرکدام بزرگ شود (فقط نگاه می‌کنی، چیزی نمی‌چسبد)؛ روی یک کارت نگه دار تا برداشته شود، بعد بکشش روی دورریز تا بازی شود یا در دست جابه‌جایش کن و همان‌جا رها کن تا سر جایش بماند. برای کشیدن، کارت روی دسته را به سمت دستت بکش و رها کن؛ اگر کم بکشی برمی‌گردد سر جایش و کارت کشیده نمی‌شود (ضربهٔ کوتاه روی دسته هم می‌کشد).
 👁 Peek: در بازی چندانسانی دست فقط وقتی باز است که یک شستت نوار رنگی سمت چپ وسط صفحه را نگه داشته باشد؛ با دست دیگر کارت‌ها را ببین و بازی کن. اگر کارتی را بیرون کشیده باشی و شست را رها کنی، فقط همان کارت دیده می‌ماند و بقیهٔ دست مخفی می‌شود؛ کارت را برگردانی آن هم مخفی می‌شود.
-💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی» را خودت بکشی روی دورریز؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! تایمر بلافاصله شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
+💣 وقتی گربهٔ انفجاری بکشی، فقط ۶ ثانیه فرصت داری کارت «خنثی‌ساز» را خودت بکشی روی دورریز؛ دیر برسی با همان خنثی در دست منفجر می‌شوی! تایمر بلافاصله شروع می‌شود و ربات‌ها هم تأخیر واکنش دارند و گاهی نمی‌رسند.
 🎲 کنار دسته «شانس گربه» همیشه معلوم است و بعد از هر انفجار خلاصهٔ آنچه مانده ۵ ثانیه نشان داده می‌شود.
 🔇 صدای کلیک پیش‌فرض خاموش است؛ از ⚙️ تنظیمات می‌توانی روشنش کنی."""
 
@@ -1896,19 +1908,19 @@ func _build_game() -> void:
 	_full_rect(_game_panel)
 	for side in ["left", "right"]:
 		_game_panel.add_theme_constant_override("margin_" + side, 18)
-	_game_panel.add_theme_constant_override("margin_top", 8)
+	_game_panel.add_theme_constant_override("margin_top", 24) # v1.35 safe area
 	# v1.7: action buttons clear of the bottom edge (grip safety).
 	# v1.22: slightly tighter margins/separation so the larger
 	# fan cards and centre piles fit without overlapping the log.
-	_game_panel.add_theme_constant_override("margin_bottom", 56)
+	_game_panel.add_theme_constant_override("margin_bottom", 42)
 	add_child(_game_panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4) # v1.34 room for hand
+	box.add_theme_constant_override("separation", 1) # v1.35 room for hand
 	_game_panel.add_child(box)
 
 	var top := HBoxContainer.new()
 	var menu_btn := _big_button("🏠 منو", C_SURFACE_2)
-	menu_btn.custom_minimum_size = Vector2(140, 56)
+	menu_btn.custom_minimum_size = Vector2(140, 50)
 	menu_btn.name = "guarded_menu"
 	_guard_button(menu_btn, "منو", func() -> void:
 		_click()
@@ -1918,7 +1930,7 @@ func _build_game() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
 	var gear := _big_button("⚙️", C_SURFACE_2)
-	gear.custom_minimum_size = Vector2(72, 56)
+	gear.custom_minimum_size = Vector2(72, 50)
 	gear.name = "guarded_settings"
 	_guard_button(gear, "تنظیمات", _open_settings)
 	top.add_child(gear)
@@ -1929,7 +1941,7 @@ func _build_game() -> void:
 	_players_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	# Phase 3: header avatar removed; reserve its height so the
 	# gauge below never covers nameplates/count ribbons.
-	_players_row.custom_minimum_size = Vector2(0, 122) # v1.34 avatar profiles
+	_players_row.custom_minimum_size = Vector2(0, 120) # v1.35 larger profiles
 	box.add_child(_players_row)
 
 	_status_label = _label("", 23, true)
@@ -1951,7 +1963,7 @@ func _build_game() -> void:
 	# One-line last-event strip (was a big log box eating the table).
 	_log_label = _label("", 19, false, HORIZONTAL_ALIGNMENT_CENTER)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_log_label.custom_minimum_size = Vector2(0, 20)
+	_log_label.custom_minimum_size = Vector2(0, 0)
 	box.add_child(_log_label)
 
 	var tall_spacer_b := Control.new()
@@ -1972,7 +1984,7 @@ func _build_game() -> void:
 
 	_desc_label = _label("", 20, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_desc_label.custom_minimum_size = Vector2(0, 30)
+	_desc_label.custom_minimum_size = Vector2(0, 0)
 	box.add_child(_desc_label)
 	# v1.34 (Hosein screenshot): when the hand hides (peek closed /
 	# cover / Nope), the expanding hand box vanished and the play
@@ -2054,7 +2066,7 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	root.add_child(discard)
 	# v1.20 unified gauge+dynamite above the gap, clear of both
 	# cards; dotted line (no arrowhead) down to the draw deck.
-	var gauge := EKKittenGauge.new(Vector2(124, 200)) # v1.34 modern bomb
+	var gauge := EKKittenGauge.new(Vector2(110, 177)) # v1.35 modern bomb
 	gauge.name = "gauge"
 	gauge.show_caption = false
 	gauge.position = Vector2(fp.x + 9.0 - 62.0, -158)
@@ -2376,7 +2388,7 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 30, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_nameplate(name_label))
-	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(118, 118)) # v1.34 larger
+	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(134, 134)) # v1.35 larger
 	avatar.name = "avatar"
 	avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	avatar.set_state(_avatar_for(pid), EKTableLayout.color_for(pid), false)
@@ -2605,7 +2617,7 @@ func _refresh_table() -> void:
 	elif engine.pending_open():
 		var p: Dictionary = st.pending
 		var card := {"name": p["card_name"], "variant": p["variant"]}
-		var cv := EKCardView.new(card, false, Vector2(150, 210)) # v1.34 larger centre card
+		var cv := EKCardView.new(card, false, Vector2(140, 196)) # v1.34 larger centre card
 		cv.disabled = true
 		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_table_card_holder.add_child(cv)
@@ -2918,6 +2930,11 @@ func start_game(p_configs: Array, seed_value := 0,
 		return
 	viewer_id = -1 if game_mode == "table" else sole_human_id()
 	selected_ids.clear()
+	_defuse_phase = ""
+	_defuse_player = -1
+	if _defuse_layer != null:
+		_defuse_layer.visible = false
+	_apply_defuse_compact_layout(false)
 	log_lines.clear()
 	_nope_handled_signature = ""
 	_cover_mode = ""
@@ -3318,6 +3335,13 @@ func _start_defuse_timer(pid: int) -> void:
 	_defuse_player = pid
 	_defuse_time_left = DEFUSE_TIMER_SEC
 	viewer_id = pid
+	# v1.35: DEFUSE pulled forward in the fan from the start.
+	selected_ids = []
+	for c in engine.state.player_by_id(pid).hand:
+		if c.card_name == EKCard.DEFUSE:
+			selected_ids = [c.id]
+			break
+	_sig_hand = ""
 	_sig_overlays = ""
 	_refresh()
 
@@ -3407,33 +3431,143 @@ func _defuse_card_played() -> void:
 	_refresh()
 
 
+## v1.35 layered defuse stage: slim instruction banner above the
+## piles + large bomb/timer in the visual layer below the game
+## panel. Deck left / discard right never move; labels stay above
+## the glow; hand and discard stay fully draggable.
+func _defuse_layout_active() -> bool:
+	return _defuse_phase == "timing" and engine != null \
+		and engine.state.stage == EKGameState.STAGE_DEFUSE
+
+
+func _apply_defuse_compact_layout(active: bool) -> void:
+	# Free the middle band for the bomb on normal-height screens:
+	# smaller piles, no gauge holder/status/log/desc rows. Tall
+	# screens keep the large piles. Restored exactly afterwards.
+	var vp := get_viewport_rect().size
+	var tall := vp.y > 1400.0
+	if _players_row != null:
+		_players_row.custom_minimum_size = Vector2(0, 150 if tall else 120)
+	for w135 in _player_widgets:
+		var av135 = w135.get("avatar") as Control
+		if av135 != null:
+			var avs := 68.0 if tall else 58.0
+			av135.custom_minimum_size = Vector2(avs, avs)
+			av135.size = Vector2(avs, avs)
+	if _pile_widgets.has("draw_view"):
+		var pile_size := PILE_SIZE if not active else (Vector2(190, 266) if tall \
+			else Vector2(140, 196))
+		(_pile_widgets["draw_view"] as EKPileView).set_card_size(pile_size)
+		(_pile_widgets["discard_view"] as EKPileView).set_card_size(pile_size)
+		(_pile_widgets["info"] as Label).custom_minimum_size = \
+			Vector2(pile_size.x, 36 if not active else 18)
+		var gauge := _pile_widgets["gauge"] as EKKittenGauge
+		gauge.visible = not active # hero bomb replaces small gauge
+		var holder := gauge.get_parent() as Control
+		if holder != null:
+			holder.custom_minimum_size = Vector2(PILE_SIZE.x,
+				36 if not active else 18)
+	if _status_label != null:
+		# Reserve the banner band between profiles and piles.
+		_status_label.visible = true
+		_status_label.custom_minimum_size = Vector2(0, 58 if active else 0)
+		if active:
+			_status_label.text = ""
+	if _log_label != null:
+		_log_label.visible = not active
+	if _desc_label != null:
+		_desc_label.visible = not active
+	if _hand_title != null:
+		_hand_title.horizontal_alignment = \
+			HORIZONTAL_ALIGNMENT_LEFT if active \
+			else HORIZONTAL_ALIGNMENT_CENTER
+
+
+func _defuse_card_top_global() -> Vector2:
+	# Top-centre of the viewer's DEFUSE card (drag path origin).
+	if viewer_id < 0:
+		return Vector2.INF
+	for cid in _hand_views.keys():
+		var card := _card_in_hand(int(cid))
+		if String(card.get("name", "")) != EKCard.DEFUSE:
+			continue
+		var cv = _hand_views[cid]
+		if cv == null or not is_instance_valid(cv) \
+				or not (cv as Control).visible:
+			continue
+		var r := (cv as Control).get_global_rect()
+		# Fan cards scale around bottom-centre pivot.
+		var sc := (cv as Control).scale.x
+		var top := r.position.y + r.size.y * (1.0 - sc)
+		return Vector2(r.get_center().x, top)
+	return Vector2.INF
+
+
 func _update_defuse_target() -> void:
 	if _defuse_target == null:
 		return
-	# Bot defuse is public suspense on the table; the drag target
-	# and instruction are only for the human who must drag.
-	var show := _defuse_phase == "timing" \
-		and engine != null and _game_panel.visible \
-		and engine.state.stage == EKGameState.STAGE_DEFUSE
+	# Bot defuse is public suspense on the table; the layered
+	# stage and instruction are only for the human who must drag.
+	var show := _defuse_layout_active() and _game_panel.visible
+	_apply_defuse_compact_layout(show)
 	_defuse_target.visible = show
+	if _defuse_layer != null:
+		_defuse_layer.visible = show
+		if show and not _defuse_layer_was_visible:
+			_defuse_layer.restart_entrance()
+		_defuse_layer_was_visible = show
 	if not show:
 		return
 	var vp := get_viewport_rect().size
 	if vp.x < 100.0:
 		vp = Vector2(720, 1280)
-	var w := minf(520.0, vp.x - 110.0)
-	_defuse_target.position = Vector2((vp.x - w) * 0.5, vp.y * 0.148)
-	_defuse_target.size = Vector2(w, 96.0)
-	_defuse_bar.max_value = DEFUSE_TIMER_SEC
-	_defuse_bar.value = maxf(0.0, _defuse_time_left)
+	# Slim red instruction banner below the profiles, above piles.
+	var piles_rect := _piles_row.get_global_rect() \
+		if _piles_row != null else Rect2(0, vp.y * 0.30, vp.x, 300)
+	var w := minf(624.0, vp.x - 72.0)
+	var banner_h := 58.0
+	var banner_y := maxf(196.0, piles_rect.position.y - banner_h - 10.0)
+	_defuse_target.position = Vector2((vp.x - w) * 0.5, banner_y)
+	_defuse_target.size = Vector2(w, banner_h)
+	_defuse_bar.visible = false # arc timer on the bomb instead
+	_defuse_count_label.visible = false # badge at 12 o'clock
 	var secs := int(ceil(maxf(0.0, _defuse_time_left)))
-	_defuse_count_label.text = "💣 %s" % fa_num(secs)
+	var has_d := bool(engine.state.stage_data.get("has_defuse", true))
 	if _defuse_hint_label != null:
-		_defuse_hint_label.text = "🧯 «خنثی» را روی دورریز بکش!" \
-			if bool(engine.state.stage_data.get("has_defuse", true)) \
-			else "💣 خنثی نداری! دینامیت داره منفجر می‌شه…"
-	_defuse_count_label.add_theme_color_override("font_color",
-		Color(1.0, 0.30, 0.20) if _defuse_time_left <= 2.0 else Color.WHITE)
+		_defuse_hint_label.text = "🧯 «خنثی‌ساز» را روی دورریز بکش!" \
+			if has_d else "💣 خنثی‌ساز نداری! بمب داره منفجر می‌شه…"
+	# Bomb centre = centre of the free band between the pile
+	# captions and the hand title; radius fits that band so the
+	# badge clears the captions and the body clears the hand.
+	var captions_bottom := piles_rect.end.y + 4.0
+	var hand_top := vp.y * 0.78
+	for cid in _hand_views.keys():
+		var cv = _hand_views[cid]
+		if cv != null and is_instance_valid(cv) \
+				and (cv as Control).visible and _hand_box.visible:
+			var cr := (cv as Control).get_global_rect()
+			var sc := (cv as Control).scale.x
+			hand_top = minf(hand_top,
+				cr.position.y + cr.size.y * (1.0 - sc))
+	var free_h := maxf(170.0, hand_top - captions_bottom)
+	# Ring + badge fit wholly between captions and fan.
+	var radius := clampf((free_h - 52.0) * 0.5, 74.0, 208.0)
+	radius = minf(radius, vp.x * 0.30)
+	var center := Vector2(vp.x * 0.5,
+		captions_bottom + 46.0 + radius
+		+ maxf(0.0, free_h - 52.0 - radius * 2.0) * 0.5)
+	var chance := _kitten_chance()
+	var pct := int(chance["percent"])
+	var discard_rect := _discard_global_rect()
+	var caption_h := 30.0
+	var arrow_tip := Vector2(discard_rect.get_center().x,
+		discard_rect.end.y + caption_h + 34.0)
+	if _defuse_layer != null:
+		_defuse_layer.font = _font_bold
+		_defuse_layer.set_state(center, radius,
+			clampf(_defuse_time_left / DEFUSE_TIMER_SEC, 0.0, 1.0),
+			fa_num(secs), pct, "٪" + fa_num(pct), has_d,
+			_defuse_card_top_global(), discard_rect, arrow_tip)
 
 
 ## Post-explosion summary (5s, tap to skip): who exploded and what
@@ -3703,8 +3837,8 @@ func _process(delta: float) -> void:
 			return # state changed under us; other timers next frame
 		elif _defuse_phase == "timing" and _play_button != null:
 			var has_d := bool(engine.state.stage_data.get("has_defuse", true))
-			_play_button.text = ("🧯 خنثی را بازی کن! (%s)" if has_d \
-				else "💣 دینامیت داره می‌ترکه! (%s)") \
+			_play_button.text = ("🧯 خنثی‌ساز را بازی کن! (%s)" if has_d \
+				else "💣 بمب داره می‌ترکه! (%s)") \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 	# v1.7 explosion summary auto-dismiss.
 	if _explosion_overlay != null and _explosion_overlay.visible \
@@ -4260,7 +4394,7 @@ func _refresh_players(view: Dictionary) -> void:
 			# v1.34: profile avatar in the game header too (was
 			# nameplate-only and tiny); gold halo marks the turn.
 			var avatar := EKCatAvatar.new(
-				_avatar_for(int(pv["id"])), Vector2(56, 56))
+				_avatar_for(int(pv["id"])), Vector2(58, 58)) # v1.35 larger
 			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			vb.add_child(avatar)
 			var label := _label("", 21, true)
@@ -4415,10 +4549,10 @@ func _refresh_piles(view: Dictionary) -> void:
 		# holder reserves its space above the piles; dotted line
 		# (no arrowhead) connects it to the draw deck top.
 		var gauge_holder := Control.new()
-		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 84)
+		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 36)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var gauge := EKKittenGauge.new(Vector2(124, 200)) # v1.34 modern bomb
-		gauge.position = Vector2(PILE_SIZE.x + 9.0 - 62.0, -116)
+		var gauge := EKKittenGauge.new(Vector2(110, 177)) # v1.35 modern bomb
+		gauge.position = Vector2(PILE_SIZE.x + 9.0 - 55.0, -141)
 		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 118.0 - gauge.position.y)
 		gauge.show_caption = false # top ribbons sit right above
 		gauge.z_index = 5
@@ -4646,7 +4780,11 @@ func _fan_card_size() -> Vector2:
 		var box_h1 := 380.0
 		if _hand_box != null and _hand_box.size.y > 100.0:
 			box_h1 = _hand_box.size.y
-		var h1 := clampf(box_h1 * 0.94, CARD_SIZE.y, 372.0)
+		var h1 := roundf(clampf(box_h1 * 0.94, 180.0, 372.0 if get_viewport_rect().size.y > 1400.0 else CARD_SIZE.y))
+		if _defuse_layout_active():
+			# v1.35: hand sits below the bomb; DEFUSE pulled
+			# forward by selection/focus, fan stays readable.
+			h1 = minf(h1, 332.0 if get_viewport_rect().size.y > 1400.0 else 258.0)
 		return Vector2(h1 * EKCardView.CARD_ASPECT, h1)
 	var box_h := 380.0
 	if _hand_box != null and _hand_box.size.y > 100.0:
@@ -4655,7 +4793,19 @@ func _fan_card_size() -> Vector2:
 	# v1.24: height floor 168 -> 100 so 4-5 rows fit the box
 	# instead of spilling above it (focus scale is absolute, below).
 	var h := box_h / (1.0 + 0.52 * float(rows - 1))
-	h = clampf(h, 100.0, CARD_SIZE.y)
+	h = clampf(h, 72.0, CARD_SIZE.y)
+	# Cap by row width so spacing stays 0.62 card widths (visible
+	# strip ownership + hysteresis), never fitted-down overlap.
+	var counts_cap := _fan_row_counts(maxi(n, 1))
+	var max_row_cap := 0
+	for cc in counts_cap:
+		max_row_cap = maxi(max_row_cap, int(cc))
+	if max_row_cap > 1:
+		var avail_w := 516.0 if _peek_required() else 636.0
+		var w_cap := avail_w / (1.0 + 0.62 * float(max_row_cap - 1))
+		h = minf(h, w_cap / EKCardView.CARD_ASPECT)
+	if _defuse_layout_active():
+		h = minf(h, 214.0 if get_viewport_rect().size.y > 1400.0 else 150.0)
 	return Vector2(h * EKCardView.CARD_ASPECT, h)
 
 
@@ -4674,7 +4824,16 @@ func _layout_fan() -> void:
 			cards.append(cv0)
 	var n := cards.size()
 	if n == 0:
+		_fan_targets.clear()
 		return
+	# Prune stale targets from previous hands (v1.35: an auto-selected
+	# DEFUSE target otherwise lingered enlarged into the next hand).
+	var live_ids := {}
+	for cv1 in cards:
+		live_ids[int(cv1.card.get("id", -1))] = true
+	for tid in _fan_targets.keys():
+		if not live_ids.has(int(tid)):
+			_fan_targets.erase(tid)
 	var width := _hand_box.size.x
 	if width < 100.0:
 		width = 684.0
@@ -4701,6 +4860,9 @@ func _layout_fan() -> void:
 	# Row geometry: bottom row sits at the box bottom, upper rows
 	# step up by 52% of card height so their faces stay readable.
 	var row_step := card_size.y * 0.52
+	if rows >= 4:
+		row_step = minf(row_step, maxf(24.0,
+			(box_h - card_size.y - 16.0) / float(rows - 1)))
 	var bottom_y := box_h - card_size.y - 16.0
 	# Browse offset can never push the widest row off-screen.
 	var widest := card_size.x + spacing * float(maxi(max_row - 1, 0))
@@ -5129,10 +5291,10 @@ func _refresh_actions(view: Dictionary) -> void:
 		return
 	if stage == EKGameState.STAGE_DEFUSE:
 		if bool(engine.state.stage_data.get("has_defuse", true)):
-			_play_button.text = "🧯 خنثی را بازی کن! (%s)" \
+			_play_button.text = "🧯 خنثی‌ساز را بازی کن! (%s)" \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 		else:
-			_play_button.text = "💣 دینامیت داره می‌ترکه! (%s)" \
+			_play_button.text = "💣 بمب داره می‌ترکه! (%s)" \
 				% fa_num(int(ceil(maxf(0.0, _defuse_time_left))))
 		var sel := _card_in_hand(int(selected_ids[0])) \
 			if selected_ids.size() == 1 else {}
@@ -5728,8 +5890,8 @@ func _card_under_finger(pos: Vector2) -> Dictionary:
 			if z > best_z:
 				best_z = z
 				best_id = cid
-		var strip_cx := left + float(slot.get("strip_w", cs.x)) * 0.5
 		var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
+		var strip_cx := left + minf(float(slot.get("strip_w", cs.x)), spacing) * 0.5
 		var dx := (local.x - strip_cx) / spacing
 		var dy := (local.y - (top + cs.y * 0.5)) \
 			/ maxf(cs.y * 0.52, 40.0)
@@ -5783,6 +5945,42 @@ func _slot_score(cid: int, pos: Vector2) -> float:
 	var dy := (local.y - centre.y) / maxf(cs.y * 0.52, 40.0)
 	return dx * dx + dy * dy
 
+
+
+## v1.35: browse focus candidate = nearest visible-strip centre
+## (topmost-at-centre flips when large cards overlap heavily).
+func _browse_candidate(pos: Vector2) -> Dictionary:
+	_fan_hit_count += 1
+	var local := pos - _hand_box.get_global_rect().position
+	var cards := _hand_cards()
+	var best_id := -1
+	var best_score := 1e18
+	var cur_score := 1e18
+	for cid_v in _fan_slots.keys():
+		var cid := int(cid_v)
+		if not cards.has(cid):
+			continue
+		var slot: Dictionary = _fan_slots[cid]
+		var cs: Vector2 = slot.get("card_size", CARD_SIZE)
+		var left := float(slot.get("left", 0.0))
+		var top := float(slot.get("top", 0.0))
+		var spacing := maxf(float(slot.get("spacing", 40.0)), 28.0)
+		var strip_cx := left + minf(float(slot.get("strip_w", cs.x)), spacing) * 0.5
+		var dx := (local.x - strip_cx) / spacing
+		var dy := (local.y - (top + cs.y * 0.26)) \
+			/ maxf(cs.y * 0.52, 40.0)
+		var score := dx * dx + dy * dy * 2.25
+		if cid == _browse_id:
+			cur_score = score
+		if score < best_score:
+			best_score = score
+			best_id = cid
+	if best_id < 0:
+		return {}
+	if best_id != _browse_id and cur_score < 1e17 \
+			and best_score > cur_score - 1.45:
+		return _card_in_hand(_browse_id)
+	return _card_in_hand(best_id)
 
 func _fan_press(pos: Vector2, card: Dictionary,
 		owner := MOUSE_OWNER) -> void:
@@ -5866,7 +6064,7 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 				# focus coordinate + switch decision. No layout or
 				# view rebuild in the motion path; _process smooths
 				# the visual point and relayouts only while moving.
-				var card := _card_under_finger(pos)
+				var card := _browse_candidate(pos)
 				_browse_focus_target = _browse_focus_at(pos, card)
 				if not card.is_empty() \
 						and int(card["id"]) != int(_drag["card_id"]) \
@@ -5883,7 +6081,7 @@ func _fan_motion(pos: Vector2, velocity: Vector2) -> void:
 						_fan_slots[int(card["id"])]
 					var local_p := pos \
 						- _hand_box.get_global_rect().position
-					var do_switch := false
+					var do_switch := true # candidate score hysteresis
 					if int(cur_slot.get("row", 0)) \
 							== int(new_slot.get("row", 0)):
 						if int(new_slot.get("col", 0)) \
@@ -5967,6 +6165,9 @@ func _insert_idx_at(local: Vector2, n: int) -> int:
 			(width - card_size.x - 8.0) / float(max_row - 1))
 		spacing = maxf(spacing, 18.0)
 	var row_step := card_size.y * 0.52
+	if rows >= 4:
+		row_step = minf(row_step, maxf(24.0,
+			(box_h - card_size.y - 16.0) / float(rows - 1)))
 	var bottom_y := box_h - card_size.y - 16.0
 	# Row by VISIBLE band (same ownership as hit-test): the
 	# lowest row whose top edge is at/above the finger owns it;
@@ -5987,6 +6188,19 @@ func _insert_idx_at(local: Vector2, n: int) -> int:
 		row_start += int(counts[r])
 	var cur := int(_drag.get("insert_idx", -1))
 	var candidate := clampi(row_start + int(round(col_f)), 0, n - 1)
+	if cur >= 0 and rows > 1:
+		var cur_row := 0
+		var acc := 0
+		for r2 in rows:
+			if cur < acc + int(counts[r2]):
+				cur_row = r2
+				break
+			acc += int(counts[r2])
+		if row != cur_row:
+			var lower := maxi(row, cur_row)
+			var bound_y := bottom_y - row_step * float(rows - 1 - lower)
+			if absf(local.y - bound_y) < 14.0:
+				return cur
 	if cur < 0 or candidate == cur:
 		return candidate
 	# Hysteresis in slot units along the candidate's row: the
@@ -6555,10 +6769,10 @@ func _show_kitten_reveal(pid: int, card: Dictionary) -> void:
 		if not defuse_stage:
 			text += "\n🧯 خنثی شد!"
 		elif has_defuse:
-			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی» را خودت بکشی روی دورریز!" \
+			text += "\n🧯 فقط %s ثانیه فرصت داری «خنثی‌ساز» را خودت بکشی روی دورریز!" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 		else:
-			text += "\n💣 خنثی نداری! دینامیت %s ثانیه دیگه منفجر می‌شه…" \
+			text += "\n💣 خنثی‌ساز نداری! بمب %s ثانیه دیگه منفجر می‌شه…" \
 				% fa_num(int(DEFUSE_TIMER_SEC))
 	else:
 		text = "%s گربهٔ انفجاری کشید!" % player_label(pid)
@@ -6807,7 +7021,7 @@ func _build_defuse(view: Dictionary) -> void:
 	var pile_size := int(view["draw_pile_size"])
 	_defuse_box.add_child(_label("💥 گربهٔ انفجاری!", 36, true))
 	_defuse_box.add_child(_label(
-		"«خنثی» 🧯 استفاده شد. گربه را مخفیانه کجای دسته برگردانی؟\n(۰ = روی دسته، %s = ته دسته)"
+		"«خنثی‌ساز» 🧯 استفاده شد. گربه را مخفیانه کجای دسته برگردانی؟\n(۰ = روی دسته، %s = ته دسته)"
 		% fa_num(pile_size), 22))
 	var slider := HSlider.new()
 	slider.min_value = 0
@@ -7042,7 +7256,7 @@ func _event_line(event: Dictionary) -> String:
 		"defused":
 			return "🧯 %s گربه را خنثی کرد و مخفیانه برگرداند." % player_label(pid)
 		"defuse_timeout":
-			return "⏰ %s دیر رسید؛ با «خنثی» در دست منفجر شد!" % player_label(pid)
+			return "⏰ %s دیر رسید؛ با «خنثی‌ساز» در دست منفجر شد!" % player_label(pid)
 		"eliminated":
 			return "💀 %s حذف شد!" % player_label(pid)
 		"game_over":
@@ -7808,7 +8022,7 @@ func run_smoke() -> bool:
 					_fan_motion(b + Vector2(6.0 if j % 2 else -6.0, 0),
 						Vector2.ZERO)
 					if _browse_id != settled_id:
-						failures.append("v1.12 boundary jitter flipped browse")
+						failures.append("v1.12 boundary jitter flipped browse spec=%d settled=%d now=%d b=%s box=%s" % [spec_n2, settled_id, _browse_id, str(b), str(_hand_box.size)])
 					browse_seq.append(_browse_id)
 			if String(_drag.get("state", "")) != "browse":
 				failures.append("v1.12 %d-card horizontal drag picked up" % spec_n2)
@@ -9076,8 +9290,8 @@ func run_smoke() -> bool:
 					flips124 += 1
 					prev_ins124 = int(_drag.get("insert_idx", -1))
 			if flips124 != 0:
-				failures.append("v1.24 %d insert jitter flips=%d"
-					% [spec124, flips124])
+				failures.append("v1.24 %d insert jitter flips=%d cur=%d next=%d bound=%s spacing=%.1f"
+					% [spec124, flips124, cur_ins124, next_id124, str(bound124), spacing124])
 			_fan_motion(bound124 + Vector2(spacing124 * 0.9, 0),
 				Vector2(300, 0))
 			if int(_drag.get("insert_idx", -1)) == cur_ins124:
@@ -9893,6 +10107,86 @@ func run_smoke() -> bool:
 	if _fan_rows(50) != 5 or _hand_views.size() < 50:
 		failures.append("v1.34 large hand layout wrong rows=%d views=%d"
 			% [_fan_rows(50), _hand_views.size()])
+	# ---- v1.35 layered defuse stage + larger profiles ----
+	get_tree().root.size = Vector2i(720, 1600)
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+		{"kind": "ai", "difficulty": "medium", "name": "ربات", "avatar": 1},
+	], 20261228, 400, "table", [0, 1])
+	engine.state.play_order = [0, 1]
+	engine.state.current_pos = 0
+	_cover_mode = ""
+	_enter_private_view(0)
+	engine.state.draw_pile.push_front(
+		EKCard.new(7350, EKCard.EXPLODING_KITTEN, 0))
+	apply_ui_action({"type": "draw_card", "player_id": 0})
+	_kitten_token += 1
+	_kitten_reveal = {}
+	_kitten_overlay.visible = false
+	_defuse_phase = ""
+	_start_defuse_timer(0)
+	_defuse_time_left = 4.2
+	_refresh()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_update_defuse_target()
+	if _defuse_layer == null or not _defuse_layer.visible:
+		failures.append("v1.35 defuse layer not visible")
+	else:
+		if _defuse_layer.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+			failures.append("v1.35 defuse layer blocks touches")
+		if _defuse_layer.get_index() >= _game_panel.get_index():
+			failures.append("v1.35 defuse layer not below game panel")
+		if absf(_defuse_layer.badge_center().x
+				- _defuse_layer.center.x) > 0.5 \
+				or absf(_defuse_layer.badge_center().y
+				- (_defuse_layer.center.y - _defuse_layer.radius)) > 0.5:
+			failures.append("v1.35 badge not at 12 o'clock")
+		if _defuse_layer.radius < 120.0:
+			failures.append("v1.35 bomb too small on tall screen r=%.0f"
+				% _defuse_layer.radius)
+		if _defuse_layer.percent != int(_kitten_chance()["percent"]):
+			failures.append("v1.35 gauge percent != real formula")
+		if _defuse_layer.drag_start == Vector2.INF:
+			failures.append("v1.35 drag path origin missing")
+		if _defuse_layer.arrow_tip.y <= _discard_global_rect().end.y:
+			failures.append("v1.35 arrow not below discard")
+		if _discard_global_rect().position.x <= _deck_global_rect().position.x:
+			failures.append("v1.35 discard not right of deck")
+	if not ("خنثی‌ساز" in _defuse_hint_label.text):
+		failures.append("v1.35 banner terminology wrong")
+	if _defuse_target.get_global_rect().intersects(
+			_players_row.get_global_rect()):
+		failures.append("v1.35 banner overlaps profiles")
+	if _defuse_target.get_global_rect().intersects(
+			_deck_global_rect()):
+		failures.append("v1.35 banner overlaps piles")
+	if PROFILE_SIZE != Vector2(260, 284):
+		failures.append("v1.35 profile size not enlarged")
+	var header_av135 = _player_widgets[0].get("avatar") as Control
+	if header_av135 == null \
+			or header_av135.custom_minimum_size.x < 56.0:
+		failures.append("v1.35 header profile avatar not enlarged")
+	if _game_panel.get_theme_constant("margin_top") < 24:
+		failures.append("v1.35 top safe area missing")
+	# Drag DEFUSE through the visual layer onto the discard.
+	var defuse_id135 := -1
+	for c135 in engine.state.player_by_id(0).hand:
+		if c135.card_name == EKCard.DEFUSE:
+			defuse_id135 = c135.id
+	if defuse_id135 < 0 or selected_ids != [defuse_id135]:
+		failures.append("v1.35 DEFUSE not pulled forward/selected")
+	else:
+		var dp135 := _card_strip_global(defuse_id135)
+		_fan_press(dp135, _card_in_hand(defuse_id135))
+		_fan_motion(dp135 + Vector2(0, -60), Vector2(0, -300))
+		_fan_motion(_discard_global_rect().get_center(),
+			Vector2(0, -300))
+		_fan_release(_discard_global_rect().get_center())
+		if _defuse_phase != "position":
+			failures.append("v1.35 drag DEFUSE to discard failed phase=%s"
+				% _defuse_phase)
+	get_tree().root.size = Vector2i(720, 1280)
 	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"
