@@ -842,3 +842,98 @@ Android v1.37 (code 38), no permissions, debug-signed, arm64:
 Snapshot note: card/gauge/character PNGs are binaries omitted
 from the UTF-8 GitHub snapshot; restore `assets/` locally to
 rebuild.
+
+## v1.38 — responsive fan, larger profiles, removals
+Hosein's collected list after v1.37 phone screenshots. Root cause
+of the small hand was confirmed in code: the multi-row fan width
+cap forced spacing = 0.62 card widths, so a 9-card hand stayed
+~148x208 regardless of phone height and tall-screen room stayed
+empty. `_fan_metrics()` now solves card size from the actual hand
+box (aspect-driven) plus a minimum visible/touchable strip per
+covered card: 9 cards reach 305px tall on a tall phone (strip
+>=64px), ~239px at 720x1280 and ~179px on a short 720x1152,
+with row step kept at 52% so upper-row centres stay in their own
+visible band (no browse oscillation) and 50 cards keep a >=42px
+strip. Layout, reorder preview and hit-testing share the one
+metrics solve; focus enlarges to an absolute ~345px height and
+fan rotation scales down on large cards so nothing leaves the
+screen. Player profiles enlarged responsively: header avatars
+76px (5 players, tall) to 92px (2 players), 68px minimum on
+short phones, table/seat profile cards 272x296 with 142px
+avatars, menu slot avatars 84px. The small bomb's dotted
+connector lines are removed entirely (property and drawing).
+The duplicate pending centre card on the public table and its
+210px reserved slot are removed — the played card shows once, on
+the discard, with only the reaction bar in the centre (2-3
+player tables centre piles+bar in the free space; 4-5 keep piles
+at their old height clear of side seats). Gameplay/AI/rules/
+turns/privacy unchanged; local only; Persian UI, English cards.
+Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.38
+metrics across tall/normal/short aspects at 9/14/20/35/50 cards,
+header profile sizes, no connector, pending card once on
+discard with bar visible).
+Screenshots inspected: `../screenshots/v138/` (fan9 at
+720x1600/1280/1152, tablepending at 720x1600/1280, largehand
+and defuse5 at 720x1600; emoji tofu only under Xvfb).
+Android v1.38 (code 39), no permissions, debug-signed, arm64:
+`publish/ExplodingCats-1.38.apk` (36,350,334 bytes), sha256
+`15365a5774df7d3bed6feac861053418470e732e4168ade9c9df54b6c7aeb31a`.
+Snapshot note: card/gauge/character PNGs are binaries omitted
+from the UTF-8 GitHub snapshot; restore `assets/` locally to
+rebuild.
+
+## v1.39 — unified mechanical bombs, 7s defuse after ready
+Hosein approved the unified mechanical bombs (unified-bombs-polish
+mockup + bomb-animation-v2 approved small/large layers). The exact
+approved artwork is extracted by `tools/make_v139_bomb_assets.py`
+into `assets/gauge/bomb_small.png` / `bomb_large.png` (emerald
+despill, baked fuse/dial numerals erased, body restored to a true
+circle); in game it is only ever drawn at a uniform scale, never
+stretched, shared drawing in `scripts/ui/bomb_visual.gd`.
+- Small probability bomb: spherical brass body, turning gears,
+  perfect-circle ring + gold English serif percent (e.g. 75%)
+  sharing the one dial centre; ring is the exact probability
+  `round(100 * remaining Exploding Kittens / remaining draw
+  pile)`, green 0-19 / amber 20-49 / red 50-100 smoothly, and the
+  braided fuse physically shortens with its flame travelling
+  toward the bomb as probability rises (subtle capped sparks/
+  smoke).
+- Large countdown bomb: same mechanical family as a pure
+  background layer (mouse_filter IGNORE, below piles/hand/HUD,
+  full-size cards, layout unchanged). Central gold English serif
+  07..00 and the perfect-circle progress ring share the dial
+  centre. The defuse timer is now a full 7 seconds and starts
+  only after the bomb/screen is visible and the player is ready
+  (0.55s cinematic entrance bounce with sparks, clock held at
+  07, dragging DEFUSE during the beat counts as ready); fuse,
+  flame, gears, final vibration/sparks/light and the explosion
+  are all synced to the real 7s timer. Bot reactions rescaled.
+- Distinct endings: defusing stops the clock, extinguishes the
+  flame, turns the ring safe-green and exits before the position
+  choice (never explodes); expiry plays a multi-stage cinematic
+  explosion at the bomb centre (flash, layered fireball, radial
+  sparks, tumbling fragments, shock rings, smoke aftermath)
+  before the summary. Particle caps: small <=14 sparks, large
+  <=22, FX <=110 total (low-end phones).
+- Persian UI unchanged (help/kitten text now say 7 seconds),
+  printed card text English. Serif numerals use Liberation Serif
+  Bold (OFL, `assets/fonts/SERIF-NOTICE.md`).
+- Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.39
+  geometry: uniform scale, ring radius/centre, fuse shortening
+  both bombs, band colours, smooth ring, entrance bounce,
+  defused/exploded states, FX cap, ready beat holding the full
+  7s, fraction/text synced to the real timer, layer below game
+  panel + touch-through, full-size piles, real DEFUSE drag).
+  Screenshots inspected: `../screenshots/v139/` (gauge 7%/75%,
+  ready 07, counting 05 normal+tall, final 01, defused safe,
+  exploded, fan9 regression, contact sheet + states GIF; emoji
+  tofu only under Xvfb). On-phone test still pending.
+- Android v1.39 (code 40), no permissions, debug-signed, arm64:
+  `publish/ExplodingCats-1.39.apk` (36,945,065 bytes), sha256
+  `e4bec926c64e06bf3fc01e82f85885ef0ce4cb734343f3b4e593d8ae08672569`.
+- Snapshot note: bomb/card/character PNGs and font TTFs are
+  binaries omitted from the UTF-8 GitHub snapshot (only their
+  `.import` metadata, notices and the asset tool are pushed);
+  restore `assets/` locally (or regenerate the bombs with
+  `tools/make_v139_bomb_assets.py` from the approved layers) to
+  rebuild. This push also carries the pending v1.38 text changes.
