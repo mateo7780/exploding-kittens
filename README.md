@@ -694,3 +694,56 @@ Approved by Hosein after on-phone discussion of the Nope information leak:
   ea75dae3bee8273ee614c24b481beb5a040c4aa46d5ea31d67d6a5a8e3f4f04b.
 - Snapshot note: card/gauge/character PNGs are binaries omitted from
   the UTF-8 GitHub snapshot; restore `assets/` locally to rebuild.
+
+## v1.34 — card aspect, modern bomb, larger table, touch guard
+Hosein's approved six-item list after phone screenshots:
+1. Card fronts match the card back's exact 5:7 aspect (720x1008
+   art for every front/back). Species cards were narrow with dark
+   side margins: slice-recomposed at uniform 1.27x from the exact
+   approved art (title/paw/text slices intact, art window cropped
+   vertically, emerald frame mat + brass pinstripe) — no stretch,
+   no redraw. `EKCardView` normalises any requested size to 5:7.
+   Reproduce with `tools/reframe_v134_assets.py`.
+2. The played card on the public table has its own reserved slot
+   below the deck/discard captions; it never overlays labels or
+   the reaction bar.
+3. The play button stays pinned to the bottom: when the hand
+   hides (peek closed/cover/Nope) a spacer takes the hand's
+   expanding slot instead of the actions floating mid-screen
+   over the thumb zone.
+4. In-game menu/settings (private view and table corners) need a
+   deliberate 600ms long-press; a short/accidental tap only shows
+   a Persian hint. Works for both the emulated-mouse finger and
+   extra fingers via the multitouch router.
+5. Dynamite replaced by the exact approved modern bomb (right
+   spherical metal bomb from the comparison concept: integrated
+   brass gauge, paw medallion, braided lit fuse), background
+   keyed to transparency (`assets/gauge/bomb.png`). Only the dial
+   face inside the housing is overlaid so zones/needle/percent
+   stay exact; risk glow green 0-19 / amber 20-49 / red 50-100;
+   formula unchanged `round(100 * kittens / draw pile)`; defuse
+   countdown remains a separate plain brass tick ring.
+6. Larger components: table piles 170x238, seating piles
+   175x245, centre played card 150x210, profiles 244x262 with
+   118px avatars (clamped on-screen), header profile avatars,
+   bigger captions/Nope/play button, fan cards grow on tall
+   screens (exact 5:7, capped 372px tall).
+Gameplay, AI, rules, turns, privacy, touch, Persian UI and
+English card text unchanged; five species separate; Fuse/Luna/
+Miso/Bramble/Zora avatars only; local only.
+Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.34
+assertions: aspect/no-margin art sizes, centre-slot overlap,
+play-button position, menu guard threshold, bomb risk
+boundaries 19/20/49/50 + formula 4/15=27%, 1/1=100%, empty=0%,
+2-5 players all-bot + human/bot mix, 50-card hand).
+Screenshots inspected: `../screenshots/v134/` (menu, game,
+hidden-hand, seating, fan, centre card, all-bots, gauge
+low/mid/hot, large hand at 720x1280; game/centre/all-bots/menu
+at 720x1600).
+Android v1.34 (code 35), no permissions, debug-signed, arm64:
+`publish/ExplodingCats-1.34.apk` (36,329,689 bytes), sha256
+6b5ab0b36f715e9022cb5d8a8a684b0eaffc41a86c31f294fa410662bc475f06.
+Snapshot note: card/gauge/character PNGs are binaries omitted
+from the UTF-8 GitHub snapshot; restore `assets/` locally (or
+regenerate species/bomb via `tools/reframe_v134_assets.py` from
+the approved concepts) to rebuild.

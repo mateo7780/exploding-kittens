@@ -129,10 +129,12 @@ var _overlay_layer: CanvasLayer
 # v1.22 (Hosein): fan cards a bit larger (was 196x274) and the
 # centre piles slightly larger still (was 196x274), with layered
 # 3D stack depth. Original card images/shape unchanged.
-const CARD_SIZE := Vector2(208, 291)
-const PILE_SIZE := Vector2(214, 300)
-const TABLE_PILE_SIZE := Vector2(150, 210) # v1.22: was 138x193
-const SEATING_PILE_SIZE := Vector2(162, 227) # v1.22: was 150x210
+const CARD_SIZE := Vector2(210, 294) # exact 5:7
+const PILE_SIZE := Vector2(205, 287) # exact 5:7
+const TABLE_PILE_SIZE := Vector2(170, 238) # v1.34: was 150x210
+const SEATING_PILE_SIZE := Vector2(175, 245) # v1.34: was 162x227
+const PROFILE_SIZE := Vector2(244, 262) # v1.34: was 252x210 (content overflowed)
+const GUARD_HOLD_MS := 600 # v1.34 menu/settings accidental-touch guard
 # v1.15 senior-design palette: deep felt, warm cream type, one gold
 # accent, restrained red only for danger. Every surface uses these.
 const C_FELT := Color(0.045, 0.23, 0.16)
@@ -254,6 +256,7 @@ var _log_label: Label
 var _log_scroll: ScrollContainer
 var _hand_title: Label
 var _hand_box: Control # fan hand (absolute-positioned overlapping cards)
+var _hand_spacer: Control # v1.34 keeps actions bottom-pinned, hand hidden
 var _desc_label: Label
 var _play_button: Button
 var _draw_button: Button
@@ -404,6 +407,32 @@ func _take_screenshot(path: String) -> void:
 ## skip, cat pair, favor, nope, defuse, shuffle), then drive the real
 ## gesture functions so the picture shows the actual interaction state.
 func _setup_screenshot_state(state_name: String) -> void:
+	if state_name == "centercard":
+		# v1.34: pending played card on the public table, in its
+		# reserved slot below the pile captions.
+		fast_mode = false
+		start_game([
+			{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+			{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۳", "avatar": 2},
+			{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۴", "avatar": 3},
+		], 20261228, PENDING_WINDOW_MS, "table", [0, 1, 2, 3])
+		engine.state.play_order = [0, 1, 2, 3]
+		engine.state.current_pos = 0
+		engine.state.player_by_id(0).hand = [
+			EKCard.new(6101, EKCard.ATTACK, 0),
+			EKCard.new(6102, EKCard.SKIP, 0)]
+		_hand_order[0] = [6101, 6102]
+		apply_ui_action({"type": "play_card", "player_id": 0,
+			"card_id": 6101})
+		table_public = true
+		viewer_id = -1
+		_game_panel.visible = false
+		_table_panel.visible = true
+		_rebuild_table()
+		_refresh_table()
+		await get_tree().create_timer(0.7).timeout
+		return
 	if state_name.begins_with("piles"):
 		# v1.29 Phase 2A count screenshots: piles45/30/15/5/2/1/0
 		# show the honest deck height at that exact count, with a
@@ -1046,6 +1075,47 @@ func _refresh_sound_toggle() -> void:
 	if _sound_toggle_btn != null and is_instance_valid(_sound_toggle_btn):
 		_sound_toggle_btn.text = "🔊 صدای کلیک: روشن" if sound_enabled \
 			else "🔇 صدای کلیک: خاموش"
+
+
+## v1.34 (Hosein): in-game menu/settings need a deliberate
+## long-press (600ms) so a child's accidental tap cannot leave
+## the game or open settings. A short tap only shows a hint.
+## Works for the emulated-mouse finger (button_down/pressed) and
+## for extra fingers routed by the v1.8 touch router, which
+## stamps the hold duration into the button's meta on release.
+func _guard_button(btn: Button, fa_name: String, action: Callable) -> void:
+	btn.set_meta("guard_name", fa_name)
+	btn.tooltip_text = "برای %s نگه دار" % fa_name
+	btn.button_down.connect(func() -> void:
+		btn.set_meta("guard_down_msec", Time.get_ticks_msec()))
+	btn.pressed.connect(func() -> void:
+		var hold := int(btn.get_meta("guard_hold_ms", -1))
+		btn.set_meta("guard_hold_ms", -1)
+		if hold < 0:
+			hold = Time.get_ticks_msec() \
+				- int(btn.get_meta("guard_down_msec", 0))
+		if _guard_allows(hold):
+			action.call()
+		else:
+			_show_hint("✋ برای %s دکمه را نگه دار" % fa_name))
+
+
+static func _guard_allows(hold_ms: int) -> bool:
+	return hold_ms >= GUARD_HOLD_MS
+
+
+## Brief non-blocking hint banner (reuses the turn banner slot).
+func _show_hint(text: String) -> void:
+	if _turn_banner == null:
+		return
+	_last_turn_banner_pid = -999
+	var sb := _panel_style(C_SURFACE_2)
+	sb.set_border_width_all(2)
+	sb.border_color = C_GOLD
+	_turn_banner.add_theme_stylebox_override("panel", sb)
+	_turn_banner_label.text = text
+	_turn_banner.visible = true
+	_turn_banner_time = 1.8
 
 
 func _open_settings() -> void:
@@ -1833,13 +1903,14 @@ func _build_game() -> void:
 	_game_panel.add_theme_constant_override("margin_bottom", 56)
 	add_child(_game_panel)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
+	box.add_theme_constant_override("separation", 4) # v1.34 room for hand
 	_game_panel.add_child(box)
 
 	var top := HBoxContainer.new()
 	var menu_btn := _big_button("🏠 منو", C_SURFACE_2)
 	menu_btn.custom_minimum_size = Vector2(140, 56)
-	menu_btn.pressed.connect(func() -> void:
+	menu_btn.name = "guarded_menu"
+	_guard_button(menu_btn, "منو", func() -> void:
 		_click()
 		_show_menu())
 	top.add_child(menu_btn)
@@ -1848,7 +1919,8 @@ func _build_game() -> void:
 	top.add_child(title)
 	var gear := _big_button("⚙️", C_SURFACE_2)
 	gear.custom_minimum_size = Vector2(72, 56)
-	gear.pressed.connect(_open_settings)
+	gear.name = "guarded_settings"
+	_guard_button(gear, "تنظیمات", _open_settings)
 	top.add_child(gear)
 	box.add_child(top)
 
@@ -1857,13 +1929,20 @@ func _build_game() -> void:
 	_players_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	# Phase 3: header avatar removed; reserve its height so the
 	# gauge below never covers nameplates/count ribbons.
-	_players_row.custom_minimum_size = Vector2(0, 132)
+	_players_row.custom_minimum_size = Vector2(0, 122) # v1.34 avatar profiles
 	box.add_child(_players_row)
 
 	_status_label = _label("", 23, true)
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_status_label)
 
+	# v1.34 tall screens: extra height is shared between the
+	# piles block and the hand instead of one empty void.
+	var tall_spacer_a := Control.new()
+	tall_spacer_a.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tall_spacer_a.size_flags_stretch_ratio = 0.25
+	tall_spacer_a.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(tall_spacer_a)
 	_piles_row = HBoxContainer.new()
 	_piles_row.add_theme_constant_override("separation", 18) # v1.11 small gap
 	_piles_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1872,14 +1951,20 @@ func _build_game() -> void:
 	# One-line last-event strip (was a big log box eating the table).
 	_log_label = _label("", 19, false, HORIZONTAL_ALIGNMENT_CENTER)
 	_log_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_log_label.custom_minimum_size = Vector2(0, 24)
+	_log_label.custom_minimum_size = Vector2(0, 20)
 	box.add_child(_log_label)
 
+	var tall_spacer_b := Control.new()
+	tall_spacer_b.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tall_spacer_b.size_flags_stretch_ratio = 0.25
+	tall_spacer_b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(tall_spacer_b)
 	_hand_title = _label("", 22, true)
 	box.add_child(_hand_title)
 	_hand_box = Control.new()
 	_hand_box.custom_minimum_size = Vector2(0, 200)
 	_hand_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_hand_box.size_flags_stretch_ratio = 3.0
 	_hand_box.clip_contents = false
 	_hand_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hand_box.resized.connect(_layout_fan)
@@ -1887,12 +1972,25 @@ func _build_game() -> void:
 
 	_desc_label = _label("", 20, false, HORIZONTAL_ALIGNMENT_RIGHT)
 	_desc_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_desc_label.custom_minimum_size = Vector2(0, 34)
+	_desc_label.custom_minimum_size = Vector2(0, 30)
 	box.add_child(_desc_label)
+	# v1.34 (Hosein screenshot): when the hand hides (peek closed /
+	# cover / Nope), the expanding hand box vanished and the play
+	# button floated mid-screen over the thumb zone. This spacer
+	# takes the hand's expanding slot exactly when it is hidden,
+	# so the actions row always stays pinned to the bottom.
+	_hand_spacer = Control.new()
+	_hand_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_hand_spacer.size_flags_stretch_ratio = 3.0
+	_hand_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hand_spacer.visible = false
+	box.add_child(_hand_spacer)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
 	_play_button = _big_button("بازی کن", C_TEAL)
+	_play_button.custom_minimum_size = Vector2(0, 78) # v1.34 larger target
+	_play_button.add_theme_font_size_override("font_size", 30)
 	_play_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_play_button.pressed.connect(_on_play_button)
 	actions.add_child(_play_button)
@@ -1956,20 +2054,21 @@ func _make_center_piles(pile_size: Vector2) -> Control:
 	root.add_child(discard)
 	# v1.20 unified gauge+dynamite above the gap, clear of both
 	# cards; dotted line (no arrowhead) down to the draw deck.
-	var gauge := EKKittenGauge.new(Vector2(110, 272))
+	var gauge := EKKittenGauge.new(Vector2(124, 200)) # v1.34 modern bomb
 	gauge.name = "gauge"
-	gauge.position = Vector2(fp.x + 9.0 - 55.0, -192)
+	gauge.show_caption = false
+	gauge.position = Vector2(fp.x + 9.0 - 62.0, -158)
 	gauge.connector_to = Vector2(fp.x * 0.5 - gauge.position.x,
 		40.0 - gauge.position.y)
 	gauge.z_index = 5
 	root.add_child(gauge)
-	var deck_cap := _label("", 18, true)
+	var deck_cap := _label("", 20, true)
 	deck_cap.name = "deck_cap"
 	deck_cap.position = Vector2(0, fp.y + 18.0)
 	deck_cap.size = Vector2(fp.x, 26)
 	deck_cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(deck_cap)
-	var disc_cap := _label("", 18, true)
+	var disc_cap := _label("", 20, true)
 	disc_cap.name = "disc_cap"
 	disc_cap.position = Vector2(fp.x + 18.0, fp.y + 18.0)
 	disc_cap.size = Vector2(fp.x, 26)
@@ -2105,8 +2204,8 @@ func _rebuild_seating() -> void:
 	confirm.set_anchors_preset(Control.PRESET_CENTER)
 	confirm.offset_left = -190
 	confirm.offset_right = 190
-	confirm.offset_top = 224
-	confirm.offset_bottom = 300
+	confirm.offset_top = 204
+	confirm.offset_bottom = 280
 	confirm.pressed.connect(func() -> void:
 		_click()
 		_seating_panel.visible = false
@@ -2116,8 +2215,8 @@ func _rebuild_seating() -> void:
 	back.set_anchors_preset(Control.PRESET_CENTER)
 	back.offset_left = -120
 	back.offset_right = 120
-	back.offset_top = 312
-	back.offset_bottom = 372
+	back.offset_top = 290
+	back.offset_bottom = 348
 	back.pressed.connect(func() -> void:
 		_click()
 		_show_menu())
@@ -2126,17 +2225,17 @@ func _rebuild_seating() -> void:
 	# while seating (the screen used to be an empty void).
 	_seating_piles = _make_center_piles(SEATING_PILE_SIZE)
 	_seating_piles.set_anchors_preset(Control.PRESET_CENTER)
-	_seating_piles.offset_left = -188
-	_seating_piles.offset_right = 188
-	_seating_piles.offset_top = -158
-	_seating_piles.offset_bottom = 173
+	_seating_piles.offset_left = -196
+	_seating_piles.offset_right = 196
+	_seating_piles.offset_top = -166
+	_seating_piles.offset_bottom = 181
 	_seating_panel.add_child(_seating_piles)
 	var view_size := get_viewport_rect().size
 	if view_size.x < 100.0:
 		view_size = Vector2(720, 1280)
 	for pid in configs.size():
 		var card := _make_profile_card(pid, EKTableLayout.seat_of(seat_order, pid), false)
-		_place_seat_card(card, pid, view_size, Vector2(252, 210))
+		_place_seat_card(card, pid, view_size, PROFILE_SIZE)
 		card.gui_input.connect(_on_seat_card_input.bind(pid, card, false))
 		_seating_panel.add_child(card)
 	_update_seating_preview()
@@ -2258,8 +2357,8 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	# v1.16 official style: name above a large funny circular cat
 	# avatar, red card-count ribbon below, red NOPE pill.
 	var root := Control.new()
-	root.custom_minimum_size = Vector2(252, 210)
-	root.size = Vector2(252, 210)
+	root.custom_minimum_size = PROFILE_SIZE
+	root.size = PROFILE_SIZE
 	root.mouse_filter = Control.MOUSE_FILTER_STOP
 	var panel := PanelContainer.new()
 	_full_rect(panel)
@@ -2274,15 +2373,15 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(box)
 	var is_bot := String(configs[pid].get("kind", "")) != "human"
-	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 27, true)
+	var name_label := _label("%s%s" % [String(configs[pid].get("name", "بازیکن")), " 🤖" if is_bot else ""], 30, true)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	box.add_child(_nameplate(name_label))
-	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(112, 112))
+	var avatar := EKCatAvatar.new(_avatar_for(pid), Vector2(118, 118)) # v1.34 larger
 	avatar.name = "avatar"
 	avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	avatar.set_state(_avatar_for(pid), EKTableLayout.color_for(pid), false)
 	box.add_child(avatar)
-	var info := _label("", 21, true)
+	var info := _label("", 23, true)
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# Red ribbon look via label background is not available; the
 	# ribbon is drawn by a PanelContainer behind the count text.
@@ -2308,8 +2407,8 @@ func _make_profile_card(pid: int, seat_idx: int, in_game: bool) -> Control:
 	box.add_child(ribbon)
 	if in_game:
 		var nope := _big_button("🚫 نه!", Color(0.55, 0.10, 0.10))
-		nope.custom_minimum_size = Vector2(144, 60)
-		nope.add_theme_font_size_override("font_size", 26)
+		nope.custom_minimum_size = Vector2(156, 62)
+		nope.add_theme_font_size_override("font_size", 28)
 		for state_name in ["normal", "hover", "pressed", "disabled"]:
 			var nsb := nope.get_theme_stylebox(state_name).duplicate() as StyleBoxFlat
 			nsb.set_corner_radius_all(32)
@@ -2338,6 +2437,11 @@ func _place_seat_card(card: Control, pid: int,
 	var pos: Vector2 = _seat_positions.get(pid, Vector2(0.5, 0.5))
 	card.position = Vector2(pos.x * view_size.x, pos.y * view_size.y) \
 		- card_size * 0.5
+	# v1.34: never let a profile slide off-screen (bottom seat was cut).
+	card.position.x = clampf(card.position.x, 4.0,
+		maxf(4.0, view_size.x - card_size.x - 4.0))
+	card.position.y = clampf(card.position.y, 4.0,
+		maxf(4.0, view_size.y - card_size.y - 4.0))
 	card.rotation_degrees = 0.0 # v1.18: labels upright/readable at every seat
 
 
@@ -2369,12 +2473,12 @@ func _rebuild_table() -> void:
 		view_size = Vector2(720, 1280)
 	var centre := VBoxContainer.new()
 	centre.set_anchors_preset(Control.PRESET_CENTER)
-	centre.offset_left = -190
-	centre.offset_right = 190
-	centre.offset_top = -268
-	centre.offset_bottom = 268
+	centre.offset_left = -212
+	centre.offset_right = 212
+	centre.offset_top = -300
+	centre.offset_bottom = 372
 	centre.alignment = BoxContainer.ALIGNMENT_CENTER
-	centre.add_theme_constant_override("separation", 8)
+	centre.add_theme_constant_override("separation", 10)
 	_table_panel.add_child(centre)
 	# v1.15: deck + discard + ring gauge always at table centre.
 	_table_piles = _make_center_piles(TABLE_PILE_SIZE)
@@ -2384,12 +2488,16 @@ func _rebuild_table() -> void:
 	centre.add_child(piles_centre)
 	_table_card_holder = HBoxContainer.new()
 	_table_card_holder.alignment = BoxContainer.ALIGNMENT_CENTER
+	# v1.34: the played card gets its own reserved slot below the
+	# pile captions, so it can never overlay deck/discard labels
+	# or the reaction bar (Hosein screenshot).
+	_table_card_holder.custom_minimum_size = Vector2(0, 210)
 	centre.add_child(_table_card_holder)
 	_table_center_label = _label("", 25, true)
 	_table_center_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	centre.add_child(_table_center_label)
 	_table_bar = ProgressBar.new()
-	_table_bar.custom_minimum_size = Vector2(0, 24)
+	_table_bar.custom_minimum_size = Vector2(0, 28)
 	_table_bar.show_percentage = false
 	_style_bar(_table_bar)
 	centre.add_child(_table_bar)
@@ -2405,7 +2513,8 @@ func _rebuild_table() -> void:
 	menu_btn.offset_top = 14
 	menu_btn.offset_bottom = 86
 	menu_btn.modulate = Color(1, 1, 1, 0.88)
-	menu_btn.pressed.connect(func() -> void:
+	menu_btn.name = "guarded_menu"
+	_guard_button(menu_btn, "منو", func() -> void:
 		_click()
 		_show_menu())
 	_table_panel.add_child(menu_btn)
@@ -2416,7 +2525,8 @@ func _rebuild_table() -> void:
 	gear.offset_top = 14
 	gear.offset_bottom = 86
 	gear.modulate = Color(1, 1, 1, 0.88)
-	gear.pressed.connect(_open_settings)
+	gear.name = "guarded_settings"
+	_guard_button(gear, "تنظیمات", _open_settings)
 	_table_panel.add_child(gear)
 	if _edit_layout:
 		var edit_hint := _label("کارت‌ها را بکش و جابه‌جا کن ✋", 22, true)
@@ -2431,7 +2541,7 @@ func _rebuild_table() -> void:
 	for pid in configs.size():
 		var card := _make_profile_card(pid,
 			EKTableLayout.seat_of(seat_order, pid), true)
-		_place_seat_card(card, pid, view_size, Vector2(252, 210))
+		_place_seat_card(card, pid, view_size, PROFILE_SIZE)
 		card.gui_input.connect(_on_seat_card_input.bind(pid, card, true))
 		_table_panel.add_child(card)
 		_profile_widgets[pid] = {"root": card,
@@ -2495,7 +2605,7 @@ func _refresh_table() -> void:
 	elif engine.pending_open():
 		var p: Dictionary = st.pending
 		var card := {"name": p["card_name"], "variant": p["variant"]}
-		var cv := EKCardView.new(card, false, Vector2(120, 168))
+		var cv := EKCardView.new(card, false, Vector2(150, 210)) # v1.34 larger centre card
 		cv.disabled = true
 		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_table_card_holder.add_child(cv)
@@ -4144,10 +4254,16 @@ func _refresh_players(view: Dictionary) -> void:
 			var vb := VBoxContainer.new()
 			vb.add_theme_constant_override("separation", 0)
 			vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			var name_l := _label("", 23, true)
+			var name_l := _label("", 25, true)
 			name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			vb.add_child(_nameplate(name_l))
-			var label := _label("", 19, true)
+			# v1.34: profile avatar in the game header too (was
+			# nameplate-only and tiny); gold halo marks the turn.
+			var avatar := EKCatAvatar.new(
+				_avatar_for(int(pv["id"])), Vector2(56, 56))
+			avatar.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			vb.add_child(avatar)
+			var label := _label("", 21, true)
 			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var ribbon := PanelContainer.new()
 			ribbon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -4170,7 +4286,7 @@ func _refresh_players(view: Dictionary) -> void:
 			panel.add_child(vb)
 			_players_row.add_child(panel)
 			_player_widgets.append({"panel": panel, "label": label,
-				"name_label": name_l,
+				"name_label": name_l, "avatar": avatar,
 				"text": "", "color": Color.TRANSPARENT})
 	for i in view["players"].size():
 		var pv: Dictionary = view["players"][i]
@@ -4193,6 +4309,11 @@ func _refresh_players(view: Dictionary) -> void:
 		(w["name_label"] as Label).text = player_label(pid)
 		(w["name_label"] as Label).add_theme_color_override("font_color",
 			Color(1.0, 0.82, 0.30) if is_current else Color(C_CREAM, 0.75))
+		if w.has("avatar") and is_instance_valid(w["avatar"]):
+			(w["avatar"] as EKCatAvatar).set_state(_avatar_for(pid),
+				C_GOLD if is_current else EKTableLayout.color_for(pid),
+				is_current, not bool(pv["is_alive"]),
+				not is_current and bool(pv["is_alive"]))
 		if w["color"] != color:
 			w["color"] = color
 			var sb := StyleBoxFlat.new()
@@ -4275,13 +4396,13 @@ func _refresh_piles(view: Dictionary) -> void:
 		var discard_col := VBoxContainer.new()
 		discard_col.add_theme_constant_override("separation", 4)
 		var info_label := _label("", 21, true)
-		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 84) # v1.22 room for larger piles/fan
+		info_label.custom_minimum_size = Vector2(PILE_SIZE.x, 84)
 		info_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		discard_col.add_child(info_label)
 		discard_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		discard_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		discard_col.add_child(discard_view)
-		var discard_caption := _label("", 19, true)
+		var discard_caption := _label("", 21, true)
 		discard_col.add_child(discard_caption)
 		_piles_row.add_child(discard_col)
 		var draw_view := EKPileView.new(EKPileView.Kind.DECK, PILE_SIZE)
@@ -4296,8 +4417,8 @@ func _refresh_piles(view: Dictionary) -> void:
 		var gauge_holder := Control.new()
 		gauge_holder.custom_minimum_size = Vector2(PILE_SIZE.x, 84)
 		gauge_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var gauge := EKKittenGauge.new(Vector2(116, 258))
-		gauge.position = Vector2(PILE_SIZE.x - 51.0, -190)
+		var gauge := EKKittenGauge.new(Vector2(124, 200)) # v1.34 modern bomb
+		gauge.position = Vector2(PILE_SIZE.x + 9.0 - 62.0, -116)
 		gauge.connector_to = Vector2(PILE_SIZE.x * 0.5 - gauge.position.x, 118.0 - gauge.position.y)
 		gauge.show_caption = false # top ribbons sit right above
 		gauge.z_index = 5
@@ -4308,7 +4429,7 @@ func _refresh_piles(view: Dictionary) -> void:
 		draw_view.mouse_filter = Control.MOUSE_FILTER_STOP
 		draw_view.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		draw_col.add_child(draw_view)
-		var draw_caption := _label("", 19, true)
+		var draw_caption := _label("", 21, true)
 		draw_col.add_child(draw_caption)
 		_piles_row.add_child(draw_col)
 		# v1.14 (Hosein): swap piles — deck left, discard right,
@@ -4520,7 +4641,13 @@ func _fan_card_size() -> Vector2:
 		n = engine.state.player_by_id(viewer_id).hand.size()
 	var rows := _fan_rows(maxi(n, 1))
 	if rows == 1:
-		return CARD_SIZE
+		# v1.34: use tall-screen room — fan cards grow with the
+		# hand box (capped), always exact 5:7.
+		var box_h1 := 380.0
+		if _hand_box != null and _hand_box.size.y > 100.0:
+			box_h1 = _hand_box.size.y
+		var h1 := clampf(box_h1 * 0.94, CARD_SIZE.y, 372.0)
+		return Vector2(h1 * EKCardView.CARD_ASPECT, h1)
 	var box_h := 380.0
 	if _hand_box != null and _hand_box.size.y > 100.0:
 		box_h = _hand_box.size.y
@@ -4529,7 +4656,7 @@ func _fan_card_size() -> Vector2:
 	# instead of spilling above it (focus scale is absolute, below).
 	var h := box_h / (1.0 + 0.52 * float(rows - 1))
 	h = clampf(h, 100.0, CARD_SIZE.y)
-	return Vector2(h * 0.714, h)
+	return Vector2(h * EKCardView.CARD_ASPECT, h)
 
 
 func _layout_fan() -> void:
@@ -5319,6 +5446,10 @@ func _manual_release(index: int, pos: Vector2, canceled: bool) -> void:
 				if not canceled and _control_has_point(control, pos) \
 						and control.is_visible_in_tree() \
 						and not (control as BaseButton).disabled:
+					if control.has_meta("guard_name"):
+						control.set_meta("guard_hold_ms",
+							Time.get_ticks_msec()
+							- int(g.get("start_msec", 0)))
 					_activate_button(control as BaseButton)
 			"seat":
 				_seat_release(int(g["pid"]), control,
@@ -5407,6 +5538,7 @@ func _start_touch_gesture(index: int, pos: Vector2,
 	elif control is BaseButton:
 		_touch_gestures[index] = {"kind": "button", "control": control,
 			"modulate": control.modulate, "start": pos,
+			"start_msec": Time.get_ticks_msec(),
 			"scroll": _scroll_ancestor(control)}
 		control.modulate = _button_press_tint(_touch_gestures[index])
 
@@ -6496,6 +6628,8 @@ func _refresh_overlays(view: Dictionary) -> void:
 		or not _pending_explosion.is_empty()
 	if _hand_box != null:
 		_hand_box.visible = not hide_hand
+	if _hand_spacer != null:
+		_hand_spacer.visible = hide_hand
 		# v1.10: with the thumb up only the dragged-out card shows.
 		for cid in _hand_views.keys():
 			var cv = _hand_views[cid]
@@ -8297,8 +8431,10 @@ func run_smoke() -> bool:
 		var nl: Label = w["name_label"]
 		if nl.get_theme_color("font_color") == Color(1.0, 0.82, 0.30):
 			header_gold_name = true
-	if header_avatar:
-		failures.append("phase3 duplicate top-header avatar present")
+	# v1.34 supersedes phase3: profile avatars in the header are
+	# intentional (profiles were too small); gold name still marks turn.
+	if not header_avatar:
+		failures.append("v1.34 header profile avatar missing")
 	if not header_gold_name:
 		failures.append("phase3 current-player gold name missing")
 	# Visual upgrade: emblem cards for all types, English-only
@@ -9606,6 +9742,157 @@ func run_smoke() -> bool:
 	var name128 := w128.get("name_label") as Label
 	if name128 == null or not (name128.get_parent() is PanelContainer):
 		failures.append("v1.28 brass nameplate missing")
+	# ---- v1.34 (Hosein approved list) ----
+	# 1. Card aspect: every front/back texture is 720x1008 (5:7)
+	# and any requested view size normalises to 5:7, no stretch.
+	for cname in ["attack", "defuse", "exploding_kitten", "favor",
+			"nope", "see_the_future", "shuffle", "skip"]:
+		var t134 := EKCardCatalog.texture_for(
+			{"name": cname, "variant": 0})
+		if t134 == null or t134.get_size() != Vector2(720, 1008):
+			failures.append("v1.34 card art not 720x1008: " + cname)
+	for v134 in 5:
+		var ts134 := EKCardCatalog.texture_for(
+			{"name": "cat_card", "variant": v134})
+		if ts134 == null or ts134.get_size() != Vector2(720, 1008):
+			failures.append("v1.34 species art not 720x1008: %d" % v134)
+	var back134 := EKCardCatalog.back_texture()
+	if back134 == null or back134.get_size() != Vector2(720, 1008):
+		failures.append("v1.34 card back not 720x1008")
+	var probe134 := EKCardView.new({"name": "cat_card", "variant": 0},
+		false, Vector2(150, 150))
+	if absf(probe134.custom_minimum_size.x
+			/ probe134.custom_minimum_size.y
+			- EKCardView.CARD_ASPECT) > 0.001:
+		failures.append("v1.34 card view aspect not normalised 5:7")
+	probe134.set_card_size(Vector2(333, 100))
+	if absf(probe134.size.x / probe134.size.y
+			- EKCardView.CARD_ASPECT) > 0.001:
+		failures.append("v1.34 set_card_size aspect not 5:7")
+	probe134.free()
+	for sz134 in [CARD_SIZE, PILE_SIZE, TABLE_PILE_SIZE,
+			SEATING_PILE_SIZE]:
+		if absf(sz134.x / sz134.y - EKCardView.CARD_ASPECT) > 0.01:
+			failures.append("v1.34 size constant off-aspect %s" % sz134)
+	# 5. Bomb gauge: sprite present, risk boundaries exact,
+	# formula = round(100 * kittens / draw pile).
+	var g134 := EKKittenGauge.new(Vector2(124, 200))
+	if EKKittenGauge._sprite() == null:
+		failures.append("v1.34 bomb sprite missing")
+	for pair134 in [[0, "low"], [19, "low"], [20, "medium"],
+			[49, "medium"], [50, "high"], [100, "high"]]:
+		g134.set_percent(int(pair134[0]), "")
+		if g134.risk_state() != String(pair134[1]):
+			failures.append("v1.34 risk boundary %d != %s"
+				% [int(pair134[0]), String(pair134[1])])
+	g134.set_countdown_fraction(0.5)
+	if g134.countdown_fraction != 0.5 or g134.percent != 100:
+		failures.append("v1.34 countdown ring not separate")
+	g134.free()
+	var saved_pile134: Array = engine.state.draw_pile.duplicate()
+	var rig134: Array = []
+	for i in 15:
+		rig134.append(EKCard.new(7100 + i,
+			EKCard.EXPLODING_KITTEN if i < 4 else EKCard.SKIP, 0))
+	engine.state.draw_pile = rig134
+	if int(_kitten_chance()["percent"]) != 27:
+		failures.append("v1.34 chance formula 4/15 != 27%%")
+	engine.state.draw_pile = [EKCard.new(7200,
+		EKCard.EXPLODING_KITTEN, 0)]
+	if int(_kitten_chance()["percent"]) != 100:
+		failures.append("v1.34 chance formula 1/1 != 100%%")
+	engine.state.draw_pile = []
+	if int(_kitten_chance()["percent"]) != 0:
+		failures.append("v1.34 chance formula empty != 0%%")
+	engine.state.draw_pile = saved_pile134
+	# 4. Menu/settings guard: short tap blocked, long-press allowed.
+	if _guard_allows(0) or _guard_allows(GUARD_HOLD_MS - 1) \
+			or not _guard_allows(GUARD_HOLD_MS) \
+			or not _guard_allows(2000):
+		failures.append("v1.34 guard hold threshold wrong")
+	var guarded134 := 0
+	for node134 in find_children("*", "Button", true, false):
+		if (node134 as Button).has_meta("guard_name"):
+			guarded134 += 1
+	if guarded134 < 4:
+		failures.append("v1.34 guarded buttons missing: %d" % guarded134)
+	# 3+6. Play button bottom-pinned with hand hidden; larger
+	# profiles/piles/centre card constants.
+	if PROFILE_SIZE.x < 240.0 or TABLE_PILE_SIZE.x < 170.0 \
+			or _table_card_holder.custom_minimum_size.y < 210.0:
+		failures.append("v1.34 components not enlarged")
+	_game_panel.visible = true
+	_table_panel.visible = false
+	_hand_box.visible = false
+	_hand_spacer.visible = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var vp134 := get_viewport_rect().size
+	if vp134.y > 400.0 and _play_button.get_global_rect().end.y \
+			< vp134.y - 160.0:
+		failures.append("v1.34 play button not bottom-pinned %s vp %s"
+			% [_play_button.get_global_rect(), vp134])
+	if _play_button.get_global_rect().position.y < vp134.y * 0.55:
+		failures.append("v1.34 play button in middle/thumb zone %s"
+			% _play_button.get_global_rect())
+	# 2. Centre played card slot never overlaps captions/bar.
+	table_public = true
+	_table_panel.visible = true
+	_game_panel.visible = false
+	_rebuild_table()
+	_refresh_table()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _table_piles != null and is_instance_valid(_table_piles):
+		var cap134 := _table_piles.get_node_or_null("deck_cap") as Label
+		var holder134 := _table_card_holder.get_global_rect()
+		if cap134 != null and holder134.intersects(
+				cap134.get_global_rect()):
+			failures.append("v1.34 centre card slot overlaps caption")
+		if holder134.intersects(_table_bar.get_global_rect()) \
+				and _table_bar.visible:
+			failures.append("v1.34 centre card slot overlaps bar")
+	# 2-5 players, human/bot mixes incl. all-bot, seats respected.
+	for n134 in [2, 3, 4, 5]:
+		var cfgs134: Array = []
+		for i in n134:
+			cfgs134.append({"kind": "ai", "difficulty": "medium",
+				"name": "ربات %d" % (i + 1), "avatar": i})
+		start_game(cfgs134, 20261228 + n134, 400, "table",
+			range(n134))
+		await get_tree().process_frame
+		if configs.size() != n134 or human_count() != 0:
+			failures.append("v1.34 all-bot %d seats not respected"
+				% n134)
+	start_game([
+		{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+		{"kind": "ai", "difficulty": "easy", "name": "ربات", "avatar": 1},
+		{"kind": "human", "difficulty": "", "name": "سارا", "avatar": 2},
+	], 20261228, 400, "table", [0, 1, 2])
+	await get_tree().process_frame
+	if human_count() != 2:
+		failures.append("v1.34 human/bot mix not respected")
+	# Large hand: 50 cards lay out in 5 rows without error.
+	engine.state.play_order = [0, 1, 2]
+	engine.state.current_pos = 0
+	_cover_mode = ""
+	viewer_id = 0
+	_game_panel.visible = true
+	_table_panel.visible = false
+	_peek_open = true
+	var big134: Array = []
+	for i in 50:
+		big134.append(EKCard.new(7300 + i, EKCard.SKIP, 0))
+	engine.state.player_by_id(0).hand = big134
+	_hand_order[0] = []
+	for c134 in big134:
+		_hand_order[0].append(c134.id)
+	_sig_hand = ""
+	_refresh()
+	await get_tree().process_frame
+	if _fan_rows(50) != 5 or _hand_views.size() < 50:
+		failures.append("v1.34 large hand layout wrong rows=%d views=%d"
+			% [_fan_rows(50), _hand_views.size()])
 	fast_mode = true
 	if failures.is_empty():
 		print("UI SMOKE PASS actions=%d saw_pending=%s log_lines=%d phase=%s"

@@ -7,6 +7,15 @@ extends Button
 ## special-cat species has its own artwork, title and silhouette,
 ## so matching pairs are identifiable from the face itself.
 
+## v1.34: every card front/back is exactly 5:7 (720x1008 art).
+## Any requested size is normalised to that aspect (width wins),
+## so artwork is never stretched and never letterboxed.
+const CARD_ASPECT := 5.0 / 7.0
+
+static func aspect_size(requested: Vector2) -> Vector2:
+	var w := maxf(requested.x, 10.0)
+	return Vector2(w, w / CARD_ASPECT)
+
 var card: Dictionary = {}
 var face_down := false
 ## v1.29 Phase 2A: pile thickness/shadow live in EKPileView
@@ -28,7 +37,7 @@ func _init(p_card: Dictionary = {}, p_face_down := false,
 		card_size := Vector2(104, 146)) -> void:
 	card = p_card
 	face_down = p_face_down
-	custom_minimum_size = card_size
+	custom_minimum_size = aspect_size(card_size)
 	clip_contents = true
 	focus_mode = Control.FOCUS_NONE
 
@@ -100,8 +109,8 @@ func set_playable(value: bool) -> void:
 ## wide). The emblem faces stay identifiable at that size from
 ## dominant colour + silhouette + title, with no overlay text.
 func set_card_size(card_size: Vector2) -> void:
-	custom_minimum_size = card_size
-	size = card_size
+	custom_minimum_size = aspect_size(card_size)
+	size = custom_minimum_size
 
 
 func _refresh_face() -> void:

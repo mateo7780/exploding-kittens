@@ -1,16 +1,15 @@
 class_name EKKittenGauge
 extends Control
-## Unified dynamite + probability gauge — DESIGN FIDELITY build
-## (post-v1.32, unreleased, approval-gated; no version change).
+## Modern bomb + probability gauge — v1.34 (Hosein approved).
 ##
 ## The object itself is the EXACT approved artwork cropped from
-## design-mockup/probability-risk-states/ (confirmed by Hosein):
-## three red striped paper sticks, metallic binding with engraved
-## brass paw medallion, braided rope fuse, mounted brass gauge,
-## countdown ring behind the bundle, risk glow/sparks/smoke —
-## one sprite per risk state in assets/gauge/risk_{low,medium,
-## high}.png, emerald background keyed to transparency. Nothing
-## of the object is redrawn or reinvented.
+## design-mockup/modern-bomb-comparison/ (right spherical metal
+## bomb: integrated brass gauge housing, paw medallion below the
+## dial, realistic braided short fuse with lit tip), emerald
+## background keyed to transparency in assets/gauge/bomb.png
+## (tools/reframe_v134_assets.py). Nothing of the object is
+## redrawn or reinvented; risk state shows as a coloured glow
+## behind the bomb plus the exact dial zones/needle below.
 ##
 ## The only functional overlay is the dial FACE inside the exact
 ## painted housing: the concept's baked needle/percent (8/32/78)
@@ -59,18 +58,16 @@ const COL_HIGH := Color(0.82, 0.18, 0.12)
 const BRASS_L := Color(0.94, 0.79, 0.50)
 const BRASS_D := Color(0.45, 0.33, 0.16)
 
-static var _sprites: Dictionary = {}
+static var _bomb_tex: Texture2D = null
+static var _bomb_loaded := false
 
 
-static func _sprite(state: String) -> Texture2D:
-	if _sprites.has(state):
-		return _sprites[state]
-	var tex: Texture2D = null
-	var path := "res://assets/gauge/risk_%s.png" % state
-	if ResourceLoader.exists(path):
-		tex = load(path) as Texture2D
-	_sprites[state] = tex
-	return tex
+static func _sprite() -> Texture2D:
+	if not _bomb_loaded:
+		_bomb_loaded = true
+		if ResourceLoader.exists("res://assets/gauge/bomb.png"):
+			_bomb_tex = load("res://assets/gauge/bomb.png") as Texture2D
+	return _bomb_tex
 
 
 func _init(p_size := Vector2(196, 236)) -> void:
@@ -194,7 +191,7 @@ func _vibration_offset() -> Vector2:
 
 ## Exact sprite fitted into the control (caption keeps its strip).
 func _sprite_rect() -> Rect2:
-	var tex := _sprite(risk_state())
+	var tex := _sprite()
 	var top := 22.0 if show_caption else 0.0
 	var avail := Rect2(0, top, size.x, size.y - top)
 	if tex == null:
@@ -205,12 +202,12 @@ func _sprite_rect() -> Rect2:
 	return Rect2(avail.position + (avail.size - fitted) * 0.5, fitted)
 
 
-## Dial centre/radius inside the exact crop (measured on the
-## approved board): centre (0.50, 0.56), face radius 0.30 of width.
+## Dial centre/radius inside the exact bomb crop (489x785,
+## measured): centre (0.507, 0.609), face radius 0.295 of width.
 func _dial_geometry() -> Array:
 	var r := _sprite_rect()
-	var centre := r.position + Vector2(r.size.x * 0.50, r.size.y * 0.56)
-	return [centre, r.size.x * 0.315]
+	var centre := r.position + Vector2(r.size.x * 0.507, r.size.y * 0.609)
+	return [centre, r.size.x * 0.295]
 
 
 func _process(delta: float) -> void:
@@ -247,8 +244,9 @@ func _draw() -> void:
 	# Separate countdown ring behind the exact object: plain brass
 	# ticks, no risk zones, lit arc = defuse time remaining.
 	if countdown_fraction >= 0.0:
-		var ring_c := rect.get_center() + Vector2(0, rect.size.y * 0.06)
-		var ring_r := rect.size.x * 0.62
+		var ring_c := rect.position + Vector2(rect.size.x * 0.5,
+			rect.size.y * 0.62)
+		var ring_r := rect.size.x * 0.60
 		draw_arc(ring_c, ring_r, 0, TAU, 72, Color(BRASS_D, 0.55), 4.0, true)
 		for i in 24:
 			var a := float(i) / 24.0 * TAU
@@ -262,7 +260,7 @@ func _draw() -> void:
 				Color(0.98, 0.85, 0.50), 4.0, true)
 	# Exact approved dynamite/gauge sprite for this risk state.
 	# High state light pulsates via modulate only (pixels unchanged).
-	var tex := _sprite(risk_state())
+	var tex := _sprite()
 	if tex != null:
 		var mod := Color.WHITE
 		if risk_state() == "high":

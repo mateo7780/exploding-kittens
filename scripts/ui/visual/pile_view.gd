@@ -263,9 +263,9 @@ func _draw() -> void:
 			draw_style_box(paper, Rect2(-_card_size * 0.5, _card_size))
 			var tex := EKCardCatalog.texture_for(card)
 			if tex != null:
+				# v1.34: full-bleed 5:7 art, no inset distortion.
 				draw_texture_rect(tex,
-					Rect2(-_card_size * 0.5 + Vector2(3, 3) * s,
-						_card_size - Vector2(6, 6) * s),
+					Rect2(-_card_size * 0.5, _card_size),
 					false, Color(shade, shade, shade * 0.98))
 			draw_rect(Rect2(-_card_size * 0.5, _card_size),
 				Color(0.05, 0.03, 0.01, 0.14))
