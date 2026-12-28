@@ -782,3 +782,35 @@ Android v1.35 (code 36), no permissions, debug-signed, arm64:
 Snapshot note: card/gauge/character PNGs are binaries omitted
 from the UTF-8 GitHub snapshot; restore `assets/` locally to
 rebuild.
+
+## v1.36 — plain large bomb, full-size cards, 10s defuse
+Hosein strict rules for the large-bomb state: the inner gauge is
+removed completely (no dial, needle, zones, percent or EXPLOSION
+CHANCE text — the sprite's painted housing is covered by a plain
+dark armoured plate with seam ring, rivets and an engraved paw).
+Only the dark metallic body, short braided fuse, outer orange-red
+countdown progress arc and the seconds badge at 12 o'clock remain.
+The bomb is a pure background layer (mouse_filter IGNORE, below
+the game panel) with soft radial darkness/glow; it never shrinks
+or moves anything: 5-player HUD, deck (left) and discard (right)
+stay PILE_SIZE, the fanned hand keeps its normal full size, and
+layout heights are identical in and out of the defuse state.
+Captions stay readable above the glow (Persian UI numerals, card
+text English, no mixed percent label). Fuse is short/curved with
+clearance from captions and badge. The dotted drag path and
+golden arrow are removed and DEFUSE is no longer auto-selected or
+pulled forward — the player finds it in their own hand. Defuse
+timer is now 10 seconds (bot reaction ranges rescaled; watchdog
+deadline 13s). Gameplay/AI/rules otherwise unchanged; local only.
+Tests: core 444, AI 881, table 60, UI smoke PASS (incl. v1.36
+assertions: no gauge/percent/path state, timer = 10s, nothing
+pre-selected, piles full PILE_SIZE, fuse clearance from badge
+and captions, real drag of DEFUSE onto the discard).
+Screenshots inspected: `../screenshots/v136/` (5-player defuse at
+720x1600 and 720x1280; deck 70 / discard 18 full size).
+Android v1.36 (code 37), no permissions, debug-signed, arm64:
+`publish/ExplodingCats-1.36.apk` (36,346,238 bytes), sha256
+`e96f44729e53841f537b0405d847b354575279a4169698555ad35e1709f835e3`.
+Snapshot note: card/gauge/character PNGs are binaries omitted
+from the UTF-8 GitHub snapshot; restore `assets/` locally to
+rebuild.

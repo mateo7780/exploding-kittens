@@ -153,7 +153,7 @@ var _draw_reveal_for := -1
 var _draw_insert_cid := -1 # fan view hidden while its card flies in
 # --- v1.7: Peek anchor, Nope freeze, draw suspense, defuse timer,
 # explosion summary, kitten-chance gauge.
-const DEFUSE_TIMER_SEC := 6.0
+const DEFUSE_TIMER_SEC := 10.0 # v1.36 Hosein: 10s to find DEFUSE
 const EXPLOSION_SUMMARY_SEC := 5.0
 const DRAW_SUSPENSE_SEC := 0.75
 var _peek_open := false # hand visible only while edge anchor held
@@ -652,8 +652,44 @@ func _setup_screenshot_state(state_name: String) -> void:
 		"nopefreeze":
 			apply_ui_action({"type": "play_card", "player_id": 0,
 				"card_id": 901})
+		"defuse5":
+			# v1.36: 5-player HUD + large plain bomb, full-size
+			# deck/discard/hand, no gauge/path/auto-forward.
+			fast_mode = false
+			start_game([
+				{"kind": "human", "difficulty": "", "name": "حسین", "avatar": 0},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۲", "avatar": 1},
+				{"kind": "ai", "difficulty": "easy", "name": "بازیکن ۳", "avatar": 2},
+				{"kind": "ai", "difficulty": "hard", "name": "بازیکن ۴", "avatar": 3},
+				{"kind": "ai", "difficulty": "medium", "name": "بازیکن ۵", "avatar": 4},
+			], 20261228, PENDING_WINDOW_MS, "table", [0, 1, 2, 3, 4])
+			engine.state.play_order = [0, 1, 2, 3, 4]
+			engine.state.current_pos = 0
+			var deck136: Array = []
+			for i in 70:
+				deck136.append(EKCard.new(8000 + i,
+					EKCard.EXPLODING_KITTEN if i % 14 == 0 else EKCard.SKIP, 0))
+			engine.state.draw_pile = deck136
+			var disc136: Array = []
+			for i in 17:
+				disc136.append(EKCard.new(8200 + i, EKCard.SKIP, 0))
+			disc136.append(EKCard.new(8299, EKCard.EXPLODING_KITTEN, 0))
+			engine.state.discard_pile = disc136
+			_cover_mode = ""
+			_enter_private_view(0)
+			engine.state.draw_pile.push_front(
+				EKCard.new(8350, EKCard.EXPLODING_KITTEN, 0))
+			apply_ui_action({"type": "draw_card", "player_id": 0})
+			_kitten_token += 1
+			_kitten_reveal = {}
+			_kitten_overlay.visible = false
+			_defuse_phase = ""
+			_start_defuse_timer(0)
+			_defuse_time_left = 7.2
+			_sig_piles = ""
+			_refresh()
 		"defusetimer":
-			fast_mode = false # real 6s countdown for the screenshot
+			fast_mode = false # real 10s countdown for the screenshot
 			engine.state.draw_pile.push_front(
 				EKCard.new(950, EKCard.EXPLODING_KITTEN, 0))
 			apply_ui_action({"type": "draw_card", "player_id": 0})
@@ -662,7 +698,7 @@ func _setup_screenshot_state(state_name: String) -> void:
 			_kitten_overlay.visible = false
 			_defuse_phase = ""
 			_start_defuse_timer(0)
-			_defuse_time_left = 4.2
+			_defuse_time_left = 7.2
 		"nodefuse":
 			# v1.21: kitten with NO defuse — timer still running.
 			fast_mode = false
@@ -3302,7 +3338,7 @@ func _commit_draw_with_suspense(pid: int) -> void:
 
 
 ## Defuse self-play: after the public kitten reveal the threatened
-## player must drag their Defuse to the centre within 6s, else they
+## player must drag their Defuse to the discard within 10s, else they
 ## explode holding it (core defuse_timeout). v1.14: timer starts
 ## immediately on the draw. Bots get a reaction delay and can miss.
 func _begin_defuse_flow(pid: int) -> void:
@@ -3313,7 +3349,7 @@ func _begin_defuse_flow(pid: int) -> void:
 		return # duplicate begin (double dismiss) must not restart it
 	_defuse_token += 1
 	_defuse_player = pid
-	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 9000)
+	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 13000)
 	if is_human(pid):
 		# v1.14 (Hosein): no «فهمیدم»/ready step — the timer
 		# starts immediately on the draw.
@@ -3330,17 +3366,14 @@ func _begin_defuse_flow(pid: int) -> void:
 
 
 func _start_defuse_timer(pid: int) -> void:
-	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 9000)
+	_defuse_deadline_msec = Time.get_ticks_msec() + (2000 if fast_mode else 13000)
 	_defuse_phase = "timing"
 	_defuse_player = pid
 	_defuse_time_left = DEFUSE_TIMER_SEC
 	viewer_id = pid
-	# v1.35: DEFUSE pulled forward in the fan from the start.
+	# v1.36: no auto-forward — the player finds DEFUSE in
+	# their own hand; nothing is pre-selected or pulled out.
 	selected_ids = []
-	for c in engine.state.player_by_id(pid).hand:
-		if c.card_name == EKCard.DEFUSE:
-			selected_ids = [c.id]
-			break
 	_sig_hand = ""
 	_sig_overlays = ""
 	_refresh()
@@ -3350,11 +3383,11 @@ func _bot_defuse_sequence(pid: int) -> void:
 	var gen := _generation
 	var token := _defuse_token
 	var difficulty := String(configs[pid].get("difficulty", "medium"))
-	var reaction := randf_range(2.0, 7.5) # easy can miss the 6s window
+	var reaction := randf_range(3.0, 12.5) # easy can miss the 10s window
 	if difficulty == "medium":
-		reaction = randf_range(1.0, 4.5)
+		reaction = randf_range(1.5, 7.5)
 	elif difficulty == "hard":
-		reaction = randf_range(0.6, 2.5)
+		reaction = randf_range(1.0, 4.0)
 	_defuse_time_left = DEFUSE_TIMER_SEC
 	_refresh()
 	if not engine.state.player_by_id(pid).has_card(EKCard.DEFUSE):
@@ -3441,66 +3474,45 @@ func _defuse_layout_active() -> bool:
 
 
 func _apply_defuse_compact_layout(active: bool) -> void:
-	# Free the middle band for the bomb on normal-height screens:
-	# smaller piles, no gauge holder/status/log/desc rows. Tall
-	# screens keep the large piles. Restored exactly afterwards.
-	var vp := get_viewport_rect().size
-	var tall := vp.y > 1400.0
+	# v1.36 strict: the large bomb is a pure background layer.
+	# It NEVER shrinks or moves the HUD, deck, discard or hand:
+	# piles stay PILE_SIZE, fan keeps its normal full size, the
+	# players row keeps its normal height in both states. Only
+	# the small gauge hides (hero bomb replaces it; its holder
+	# keeps its height) and the log line fades (height kept).
 	if _players_row != null:
-		_players_row.custom_minimum_size = Vector2(0, 150 if tall else 120)
-	for w135 in _player_widgets:
-		var av135 = w135.get("avatar") as Control
-		if av135 != null:
-			var avs := 68.0 if tall else 58.0
-			av135.custom_minimum_size = Vector2(avs, avs)
-			av135.size = Vector2(avs, avs)
+		_players_row.custom_minimum_size = Vector2(0, 120)
+	for w136 in _player_widgets:
+		var av136 = w136.get("avatar") as Control
+		if av136 != null:
+			av136.custom_minimum_size = Vector2(58, 58)
+			av136.size = Vector2(58, 58)
 	if _pile_widgets.has("draw_view"):
-		var pile_size := PILE_SIZE if not active else (Vector2(190, 266) if tall \
-			else Vector2(140, 196))
-		(_pile_widgets["draw_view"] as EKPileView).set_card_size(pile_size)
-		(_pile_widgets["discard_view"] as EKPileView).set_card_size(pile_size)
+		(_pile_widgets["draw_view"] as EKPileView).set_card_size(PILE_SIZE)
+		(_pile_widgets["discard_view"] as EKPileView).set_card_size(PILE_SIZE)
 		(_pile_widgets["info"] as Label).custom_minimum_size = \
-			Vector2(pile_size.x, 36 if not active else 18)
+			Vector2(PILE_SIZE.x, 36)
 		var gauge := _pile_widgets["gauge"] as EKKittenGauge
 		gauge.visible = not active # hero bomb replaces small gauge
 		var holder := gauge.get_parent() as Control
 		if holder != null:
-			holder.custom_minimum_size = Vector2(PILE_SIZE.x,
-				36 if not active else 18)
+			holder.custom_minimum_size = Vector2(PILE_SIZE.x, 36)
 	if _status_label != null:
-		# Reserve the banner band between profiles and piles.
+		# Same reserved height in both states: no layout shift.
 		_status_label.visible = true
-		_status_label.custom_minimum_size = Vector2(0, 58 if active else 0)
+		_status_label.custom_minimum_size = Vector2(0, 36)
 		if active:
 			_status_label.text = ""
 	if _log_label != null:
-		_log_label.visible = not active
+		_log_label.visible = true
+		_log_label.modulate.a = 0.0 if active else 1.0
 	if _desc_label != null:
-		_desc_label.visible = not active
+		_desc_label.visible = true
+		_desc_label.modulate.a = 1.0
 	if _hand_title != null:
 		_hand_title.horizontal_alignment = \
 			HORIZONTAL_ALIGNMENT_LEFT if active \
 			else HORIZONTAL_ALIGNMENT_CENTER
-
-
-func _defuse_card_top_global() -> Vector2:
-	# Top-centre of the viewer's DEFUSE card (drag path origin).
-	if viewer_id < 0:
-		return Vector2.INF
-	for cid in _hand_views.keys():
-		var card := _card_in_hand(int(cid))
-		if String(card.get("name", "")) != EKCard.DEFUSE:
-			continue
-		var cv = _hand_views[cid]
-		if cv == null or not is_instance_valid(cv) \
-				or not (cv as Control).visible:
-			continue
-		var r := (cv as Control).get_global_rect()
-		# Fan cards scale around bottom-centre pivot.
-		var sc := (cv as Control).scale.x
-		var top := r.position.y + r.size.y * (1.0 - sc)
-		return Vector2(r.get_center().x, top)
-	return Vector2.INF
 
 
 func _update_defuse_target() -> void:
@@ -3536,38 +3548,22 @@ func _update_defuse_target() -> void:
 	if _defuse_hint_label != null:
 		_defuse_hint_label.text = "🧯 «خنثی‌ساز» را روی دورریز بکش!" \
 			if has_d else "💣 خنثی‌ساز نداری! بمب داره منفجر می‌شه…"
-	# Bomb centre = centre of the free band between the pile
-	# captions and the hand title; radius fits that band so the
-	# badge clears the captions and the body clears the hand.
+	# v1.36: bomb absolutely centred (x = screen centre) in the
+	# free band below the pile captions, purely behind the cards.
+	# Radius is fixed by screen height class — it never feeds
+	# back into layout, so piles/hand keep full size even where
+	# the arc/body pass behind them. Badge top stays below the
+	# captions; fuse tip clears captions and badge.
 	var captions_bottom := piles_rect.end.y + 4.0
-	var hand_top := vp.y * 0.78
-	for cid in _hand_views.keys():
-		var cv = _hand_views[cid]
-		if cv != null and is_instance_valid(cv) \
-				and (cv as Control).visible and _hand_box.visible:
-			var cr := (cv as Control).get_global_rect()
-			var sc := (cv as Control).scale.x
-			hand_top = minf(hand_top,
-				cr.position.y + cr.size.y * (1.0 - sc))
-	var free_h := maxf(170.0, hand_top - captions_bottom)
-	# Ring + badge fit wholly between captions and fan.
-	var radius := clampf((free_h - 52.0) * 0.5, 74.0, 208.0)
+	var radius := 196.0 if vp.y > 1400.0 else 132.0
 	radius = minf(radius, vp.x * 0.30)
-	var center := Vector2(vp.x * 0.5,
-		captions_bottom + 46.0 + radius
-		+ maxf(0.0, free_h - 52.0 - radius * 2.0) * 0.5)
-	var chance := _kitten_chance()
-	var pct := int(chance["percent"])
+	var center := Vector2(vp.x * 0.5, captions_bottom + 46.0 + radius)
 	var discard_rect := _discard_global_rect()
-	var caption_h := 30.0
-	var arrow_tip := Vector2(discard_rect.get_center().x,
-		discard_rect.end.y + caption_h + 34.0)
 	if _defuse_layer != null:
 		_defuse_layer.font = _font_bold
 		_defuse_layer.set_state(center, radius,
 			clampf(_defuse_time_left / DEFUSE_TIMER_SEC, 0.0, 1.0),
-			fa_num(secs), pct, "٪" + fa_num(pct), has_d,
-			_defuse_card_top_global(), discard_rect, arrow_tip)
+			fa_num(secs), discard_rect)
 
 
 ## Post-explosion summary (5s, tap to skip): who exploded and what
@@ -4781,10 +4777,8 @@ func _fan_card_size() -> Vector2:
 		if _hand_box != null and _hand_box.size.y > 100.0:
 			box_h1 = _hand_box.size.y
 		var h1 := roundf(clampf(box_h1 * 0.94, 180.0, 372.0 if get_viewport_rect().size.y > 1400.0 else CARD_SIZE.y))
-		if _defuse_layout_active():
-			# v1.35: hand sits below the bomb; DEFUSE pulled
-			# forward by selection/focus, fan stays readable.
-			h1 = minf(h1, 332.0 if get_viewport_rect().size.y > 1400.0 else 258.0)
+		# v1.36: no defuse shrink — fan stays full size above
+		# the background bomb layer.
 		return Vector2(h1 * EKCardView.CARD_ASPECT, h1)
 	var box_h := 380.0
 	if _hand_box != null and _hand_box.size.y > 100.0:
@@ -4804,8 +4798,6 @@ func _fan_card_size() -> Vector2:
 		var avail_w := 516.0 if _peek_required() else 636.0
 		var w_cap := avail_w / (1.0 + 0.62 * float(max_row_cap - 1))
 		h = minf(h, w_cap / EKCardView.CARD_ASPECT)
-	if _defuse_layout_active():
-		h = minf(h, 214.0 if get_viewport_rect().size.y > 1400.0 else 150.0)
 	return Vector2(h * EKCardView.CARD_ASPECT, h)
 
 
@@ -10125,7 +10117,7 @@ func run_smoke() -> bool:
 	_kitten_overlay.visible = false
 	_defuse_phase = ""
 	_start_defuse_timer(0)
-	_defuse_time_left = 4.2
+	_defuse_time_left = 7.2
 	_refresh()
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -10145,12 +10137,26 @@ func run_smoke() -> bool:
 		if _defuse_layer.radius < 120.0:
 			failures.append("v1.35 bomb too small on tall screen r=%.0f"
 				% _defuse_layer.radius)
-		if _defuse_layer.percent != int(_kitten_chance()["percent"]):
-			failures.append("v1.35 gauge percent != real formula")
-		if _defuse_layer.drag_start == Vector2.INF:
-			failures.append("v1.35 drag path origin missing")
-		if _defuse_layer.arrow_tip.y <= _discard_global_rect().end.y:
-			failures.append("v1.35 arrow not below discard")
+		# v1.36: no inner gauge/percent/path state at all.
+		if _defuse_layer.get("percent") != null \
+				or _defuse_layer.get("drag_start") != null \
+				or _defuse_layer.get("arrow_tip") != null:
+			failures.append("v1.36 gauge/path state still present")
+		if DEFUSE_TIMER_SEC != 10.0:
+			failures.append("v1.36 defuse timer != 10s")
+		if not selected_ids.is_empty():
+			failures.append("v1.36 DEFUSE auto-forwarded/selected")
+		# Full-size piles: bomb never shrinks deck/discard.
+		if _deck_global_rect().size.distance_to(PILE_SIZE) > 2.0 \
+				or _discard_global_rect().size.distance_to(PILE_SIZE) > 2.0:
+			failures.append("v1.36 piles shrunk deck=%s discard=%s"
+				% [_deck_global_rect().size, _discard_global_rect().size])
+		# Fuse tip clears badge and pile captions.
+		if _defuse_layer.fuse_tip().distance_to(
+				_defuse_layer.badge_center()) < 46.0:
+			failures.append("v1.36 fuse touches badge")
+		if _defuse_layer.fuse_tip().y < _piles_row.get_global_rect().end.y:
+			failures.append("v1.36 fuse overlaps captions")
 		if _discard_global_rect().position.x <= _deck_global_rect().position.x:
 			failures.append("v1.35 discard not right of deck")
 	if not ("خنثی‌ساز" in _defuse_hint_label.text):
@@ -10174,8 +10180,8 @@ func run_smoke() -> bool:
 	for c135 in engine.state.player_by_id(0).hand:
 		if c135.card_name == EKCard.DEFUSE:
 			defuse_id135 = c135.id
-	if defuse_id135 < 0 or selected_ids != [defuse_id135]:
-		failures.append("v1.35 DEFUSE not pulled forward/selected")
+	if defuse_id135 < 0:
+		failures.append("v1.36 DEFUSE missing from hand")
 	else:
 		var dp135 := _card_strip_global(defuse_id135)
 		_fan_press(dp135, _card_in_hand(defuse_id135))
@@ -10184,7 +10190,7 @@ func run_smoke() -> bool:
 			Vector2(0, -300))
 		_fan_release(_discard_global_rect().get_center())
 		if _defuse_phase != "position":
-			failures.append("v1.35 drag DEFUSE to discard failed phase=%s"
+			failures.append("v1.36 drag DEFUSE to discard failed phase=%s"
 				% _defuse_phase)
 	get_tree().root.size = Vector2i(720, 1280)
 	fast_mode = true

@@ -1,6 +1,6 @@
 class_name EKDefuseLayer
 extends Control
-## v1.35 layered defuse stage (Hosein approved mockup).
+## v1.36 layered defuse stage (Hosein strict rules).
 ##
 ## Visual background layer ONLY: mouse_filter is IGNORE and main.gd
 ## inserts this below the game panel, so the bomb, glow, countdown
@@ -8,32 +8,24 @@ extends Control
 ## the discard pile. Fixed UI/piles/hand/buttons all render and
 ## receive touches above it.
 ##
-## The bomb is the exact approved modern-bomb artwork
-## (assets/gauge/bomb.png, same sprite as EKKittenGauge). Only the
-## dial face inside its painted housing is overlaid so needle,
-## zones and percent stay exact: percent is supplied by main.gd
-## from _kitten_chance() = round(100 * remaining Exploding
-## Kittens / total remaining draw-pile cards), 0 on empty pile.
-## The countdown arc is a separate element concentric with the
-## bomb body; its badge sits at 12 o'clock.
+## v1.36: the large bomb shows ONLY the dark metallic body, the
+## short braided fuse, the outer countdown progress arc and the
+## seconds badge at 12 o'clock. The painted inner gauge of the
+## sprite (dial, needle, zones, percent, EXPLOSION CHANCE text)
+## is covered by a plain armoured plate drawn over it, so no
+## gauge/percent is ever visible in the large state. No dotted
+## drag path: the player finds DEFUSE and the discard themselves.
+## The countdown arc is concentric with the bomb body.
 
 var center := Vector2.ZERO
 var radius := 170.0
 var fraction := 1.0 # defuse time remaining 0..1
-var seconds_text := "۶"
-var percent := 0
-var percent_text := "٪۰"
-var has_defuse := true
-var drag_start := Vector2.INF # top-centre of the DEFUSE card
+var seconds_text := "۱۰"
 var discard_rect := Rect2() # original discard pile rect
-var arrow_tip := Vector2.INF # golden arrow below discard caption
 var font: Font
 var _t := 0.0
 var _enter := 0.0
 
-const COL_LOW := Color(0.24, 0.72, 0.36)
-const COL_MEDIUM := Color(0.95, 0.66, 0.16)
-const COL_HIGH := Color(0.88, 0.20, 0.12)
 const GOLD := Color(0.98, 0.80, 0.34)
 
 static var _tex: Texture2D = null
@@ -54,19 +46,12 @@ func _init() -> void:
 
 
 func set_state(p_center: Vector2, p_radius: float, p_fraction: float,
-		p_seconds: String, p_percent: int, p_percent_text: String,
-		p_has_defuse: bool, p_drag_start: Vector2,
-		p_discard: Rect2, p_arrow: Vector2) -> void:
+		p_seconds: String, p_discard: Rect2) -> void:
 	center = p_center
 	radius = p_radius
 	fraction = clampf(p_fraction, 0.0, 1.0)
 	seconds_text = p_seconds
-	percent = clampi(p_percent, 0, 100)
-	percent_text = p_percent_text
-	has_defuse = p_has_defuse
-	drag_start = p_drag_start
 	discard_rect = p_discard
-	arrow_tip = p_arrow
 	queue_redraw()
 
 
@@ -98,15 +83,7 @@ func badge_center() -> Vector2:
 
 
 func fuse_tip() -> Vector2:
-	return center + Vector2(-radius * 0.50, -radius * 1.12)
-
-
-func _risk_color() -> Color:
-	if percent <= 19:
-		return COL_LOW
-	if percent <= 49:
-		return COL_MEDIUM
-	return COL_HIGH
+	return center + Vector2(-radius * 0.66, -radius * 0.96)
 
 
 func _draw() -> void:
@@ -120,7 +97,11 @@ func _draw() -> void:
 		* (0.4 + urgency * 1.8) * (0.5 + 0.5 * pulse)
 	var c := center + vib
 	var r := radius * pop
-	# Soft radial danger glow behind everything in this layer.
+	# Soft radial darkness + danger glow behind everything in
+	# this layer (below the cards, so nothing is dimmed/blurred).
+	for i in range(7, 0, -1):
+		draw_circle(c, r * (1.10 + float(i) * 0.16),
+			Color(0.02, 0.01, 0.01, 0.028))
 	var glow_col := Color(1.0, 0.32, 0.10)
 	for i in range(9, 0, -1):
 		var gr := r * (1.02 + float(i) * 0.085)
@@ -132,37 +113,6 @@ func _draw() -> void:
 		var hl := discard_rect.grow(9.0 + 2.0 * pulse)
 		draw_rect(hl, Color(GOLD, 0.95), false, 5.0, true)
 		draw_rect(hl.grow(6.0), Color(GOLD, 0.28), false, 8.0, true)
-	# Dotted drag path: DEFUSE top edge -> beside the bomb ->
-	# golden arrow under the discard caption. Never over the face.
-	if has_defuse and drag_start != Vector2.INF \
-			and arrow_tip != Vector2.INF:
-		var s := drag_start
-		var e := arrow_tip
-		var side_x := maxf(c.x + r * 1.08, e.x + 92.0)
-		var p1 := Vector2(side_x, s.y - 90.0)
-		var p2 := Vector2(side_x, e.y + 150.0)
-		var steps := 46
-		for i in range(steps + 1):
-			if i % 2 == 1:
-				continue
-			var t := float(i) / float(steps)
-			var q := s.lerp(p1, t).lerp(p1.lerp(p2, t), t) \
-				.lerp(p1.lerp(p2, t).lerp(p2.lerp(e, t), t), t)
-			var dot_r := 4.6 + 1.6 * sin(t * PI)
-			draw_circle(q, dot_r, Color(1.0, 0.82, 0.28, 0.92))
-		# Golden target arrow, tip at arrow_tip, pointing down.
-		var aw := 30.0
-		var ah := 38.0
-		var arrow := PackedVector2Array([
-			e + Vector2(-aw * 0.32, -ah), e + Vector2(aw * 0.32, -ah),
-			e + Vector2(aw * 0.32, -ah * 0.42),
-			e + Vector2(aw * 0.5, -ah * 0.42), e,
-			e + Vector2(-aw * 0.5, -ah * 0.42),
-			e + Vector2(-aw * 0.32, -ah * 0.42)])
-		draw_colored_polygon(arrow, Color(1.0, 0.78, 0.24))
-		draw_polyline(PackedVector2Array([arrow[0], arrow[1], arrow[2],
-			arrow[3], arrow[4], arrow[5], arrow[6], arrow[0]]),
-			Color(0.55, 0.36, 0.10), 2.5, true)
 	# Countdown progress arc, concentric with the bomb body.
 	# Depletes clockwise from 12 o'clock, orange -> red.
 	var arc_col := Color(1.0, 0.52, 0.12).lerp(
@@ -186,8 +136,8 @@ func _draw() -> void:
 	# Short braided fuse from the collar, curving left with clear
 	# space from the badge and discard label (approved mockup).
 	var collar := c + Vector2(r * 0.10, -r * 0.92)
-	var tip0 := c + Vector2(-r * 0.50, -r * 1.12)
-	var ctrl := c + Vector2(-r * 0.16, -r * 1.30)
+	var tip0 := c + Vector2(-r * 0.66, -r * 0.96)
+	var ctrl := c + Vector2(-r * 0.34, -r * 1.24)
 	var prev := collar
 	for i in range(1, 25):
 		var t := float(i) / 24.0
@@ -199,7 +149,7 @@ func _draw() -> void:
 	draw_circle(tip0, 6.0 + 3.0 * pulse, Color(1.0, 0.55, 0.14))
 	draw_circle(tip0, 3.0, Color(1.0, 0.88, 0.45))
 	# Sparks + smoke at the fuse tip, stronger as time runs out.
-	var tip := c + Vector2(-r * 0.50, -r * 1.12)
+	var tip := c + Vector2(-r * 0.66, -r * 0.96)
 	for i in 14:
 		var ph := fmod(_t * (0.7 + urgency) + float(i) * 0.37, 1.0)
 		var ang := -PI * 0.5 + sin(float(i) * 2.7) * 0.9
@@ -214,67 +164,59 @@ func _draw() -> void:
 			-14.0 - ph2 * 58.0)
 		draw_circle(sm, 6.0 + ph2 * 13.0,
 			Color(0.75, 0.72, 0.68, (1.0 - ph2) * 0.16))
-	# Inner gauge face inside the painted housing: exact zones,
-	# needle and percent, brighter/readable at hero size.
-	var dial_c := rect.position + Vector2(rect.size.x * 0.507,
+	# v1.36: plain armoured plate over the sprite's painted
+	# gauge housing — no dial, needle, zones, percent or text.
+	# Dark metallic disc matching the body, domed shading,
+	# seam ring and rivets only.
+	var plate_c := rect.position + Vector2(rect.size.x * 0.507,
 		rect.size.y * 0.440)
-	var dial_r := rect.size.x * 0.295
-	if dial_r > 20.0:
-		draw_circle(dial_c, dial_r, Color(0.16, 0.11, 0.07))
-		var start := PI * 0.78
-		var sweep := PI * 1.44
-		var zones := [[0.0, 0.20, COL_LOW], [0.20, 0.50, COL_MEDIUM],
-			[0.50, 1.0, COL_HIGH]]
-		for z in zones:
-			var active := (percent <= 19 and float(z[0]) == 0.0) or \
-				(percent >= 20 and percent <= 49
-					and float(z[0]) == 0.20) or \
-				(percent >= 50 and float(z[0]) == 0.50)
-			var zc: Color = z[2]
-			if not active:
-				zc = zc.darkened(0.30)
-			draw_arc(dial_c, dial_r * 0.80,
-				start + sweep * float(z[0]) + 0.012,
-				start + sweep * float(z[1]) - 0.012, 40, zc,
-				dial_r * 0.26, true)
-		for i in 11:
-			var a := start + sweep * float(i) / 10.0
-			draw_line(dial_c + Vector2(cos(a), sin(a)) * dial_r * 0.63,
-				dial_c + Vector2(cos(a), sin(a)) * dial_r * 0.72,
-				Color(0.96, 0.88, 0.68, 0.95),
-				maxf(1.6, dial_r * 0.05), true)
-		var na := start + sweep * float(percent) / 100.0
-		var dir := Vector2(cos(na), sin(na))
-		var side := Vector2(-sin(na), cos(na))
-		var needle := PackedVector2Array([
-			dial_c + dir * dial_r * 0.72,
-			dial_c + side * dial_r * 0.10,
-			dial_c - dir * dial_r * 0.28 + side * dial_r * 0.06,
-			dial_c - dir * dial_r * 0.28 - side * dial_r * 0.06,
-			dial_c - side * dial_r * 0.10])
-		var nshadow := PackedVector2Array()
-		for p in needle:
-			nshadow.append(p + Vector2(2.0, 2.5))
-		draw_colored_polygon(nshadow, Color(0, 0, 0, 0.40))
-		draw_colored_polygon(needle, Color(0.96, 0.76, 0.40))
-		draw_circle(dial_c, dial_r * 0.18, Color(0.82, 0.63, 0.34))
-		draw_circle(dial_c + Vector2(-dial_r * 0.06, -dial_r * 0.07),
-			dial_r * 0.08, Color(1.0, 0.94, 0.70, 0.95))
-		draw_circle(dial_c, dial_r * 0.07, Color(0.36, 0.25, 0.11))
-		# Convex glass highlight.
-		draw_arc(dial_c, dial_r - 2.0, PI * 1.04, PI * 1.62, 32,
-			Color(1, 1, 1, 0.20), dial_r * 0.15, true)
-		if font != null:
-			var pct_size := int(dial_r * 0.50)
-			draw_string(font,
-				dial_c + Vector2(-dial_r, dial_r * 0.72),
-				percent_text, HORIZONTAL_ALIGNMENT_CENTER,
-				dial_r * 2.0, pct_size, Color(0.99, 0.95, 0.85))
-			draw_string(font,
-				dial_c + Vector2(-dial_r, dial_r * 0.98),
-				"EXPLOSION CHANCE", HORIZONTAL_ALIGNMENT_CENTER,
-				dial_r * 2.0, maxi(8, int(dial_r * 0.13)),
-				Color(0.92, 0.82, 0.58))
+	var plate_r := rect.size.x * 0.348
+	if plate_r > 20.0:
+		# Contact shadow where the plate meets the body.
+		draw_circle(plate_c + Vector2(3.0, 5.0), plate_r,
+			Color(0, 0, 0, 0.35))
+		# Domed metal: concentric shading, light upper-left.
+		var steps := 26
+		for i in range(steps, 0, -1):
+			var t := float(i) / float(steps)
+			var off := Vector2(-plate_r * 0.16, -plate_r * 0.18) \
+				* (1.0 - t)
+			var col := Color(0.13, 0.09, 0.06).lerp(
+				Color(0.46, 0.33, 0.20), 1.0 - t)
+			draw_circle(plate_c + off, plate_r * t, col)
+		# Brushed-metal speckle (deterministic, no per-frame RNG).
+		for i in 90:
+			var a := float(i) * 2.39996
+			var rr := plate_r * 0.94 * sqrt(fmod(float(i) * 0.61803, 1.0))
+			var sp := plate_c + Vector2(cos(a), sin(a)) * rr
+			draw_circle(sp, 1.4, Color(0.85, 0.68, 0.42, 0.10))
+		# Seam rings + rivets around the plate edge.
+		draw_arc(plate_c, plate_r - 2.0, 0, TAU, 72,
+			Color(0.08, 0.05, 0.03, 0.9), 4.0, true)
+		draw_arc(plate_c, plate_r * 0.86, 0, TAU, 72,
+			Color(0.10, 0.07, 0.04, 0.55), 2.5, true)
+		for i in 10:
+			var a2 := TAU * float(i) / 10.0 + 0.31
+			var rp := plate_c + Vector2(cos(a2), sin(a2)) \
+				* plate_r * 0.93
+			draw_circle(rp + Vector2(1.0, 1.5), plate_r * 0.035,
+				Color(0, 0, 0, 0.45))
+			draw_circle(rp, plate_r * 0.035, Color(0.55, 0.40, 0.22))
+			draw_circle(rp + Vector2(-plate_r * 0.012,
+				-plate_r * 0.012), plate_r * 0.014,
+				Color(0.92, 0.78, 0.50, 0.9))
+		# Engraved paw emblem at the plate centre.
+		var paw := Color(0.72, 0.54, 0.30, 0.35)
+		draw_circle(plate_c + Vector2(0, plate_r * 0.10),
+			plate_r * 0.20, paw)
+		for i in 4:
+			var pa := -PI * 0.78 + float(i) * PI * 0.19
+			draw_circle(plate_c + Vector2(cos(pa), sin(pa)) \
+				* plate_r * 0.34 + Vector2(0, plate_r * 0.06),
+				plate_r * 0.085, paw)
+		# Soft upper-left sheen, same light as the table.
+		draw_arc(plate_c, plate_r * 0.97, PI * 1.02, PI * 1.58, 40,
+			Color(1.0, 0.90, 0.70, 0.16), plate_r * 0.10, true)
 	# Seconds badge exactly at 12 o'clock of the ring.
 	var badge := c + Vector2(0, -r)
 	var badge_r := clampf(r * 0.22, 30.0, 42.0)
